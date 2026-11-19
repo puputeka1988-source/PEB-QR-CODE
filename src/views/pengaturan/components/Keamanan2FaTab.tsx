@@ -1,9 +1,10 @@
 import React from 'react';
-import { 
-  KeyRound, User, ShieldCheck, Lock, Fingerprint, 
+import {
+  KeyRound, User, ShieldCheck, Lock, Fingerprint,
   Shield, Save, Clock, Timer, ShieldAlert, CheckCircle2,
-  AlertCircle
+  Smartphone, Cloud, ArrowRight
 } from 'lucide-react';
+import { BiometricDeviceRecord } from '../../../types';
 
 interface Keamanan2FaTabProps {
   adminUsername: string;
@@ -16,16 +17,13 @@ interface Keamanan2FaTabProps {
   securityPin: string;
   setSecurityPin: (val: string) => void;
 
-  biometricEnabled: boolean;
-  setBiometricEnabled: (val: boolean) => void;
-  biometricCredentialId: string;
-  setBiometricCredentialId: (val: string) => void;
-  biometricDeviceName: string;
-  setBiometricDeviceName: (val: string) => void;
+  biometricDevices: BiometricDeviceRecord[];
+  localBiometricDeviceUid: string | null;
+  cloudEmail?: string | null;
   isBiometricSupported: boolean;
-  isRegisteringBiometric: boolean;
-  handleRegisterDeviceBiometric: () => void;
-  showToast: (msg: string, type: 'success' | 'error' | 'info') => void;
+  isConnectingCloud?: boolean;
+  onConnectGoogleCloud: () => void;
+  onOpenDeviceSettings: () => void;
 
   idleTimeoutAdminMinutes: number;
   setIdleTimeoutAdminMinutes: (val: number) => void;
@@ -46,16 +44,13 @@ export const Keamanan2FaTab: React.FC<Keamanan2FaTabProps> = ({
   securityPin,
   setSecurityPin,
 
-  biometricEnabled,
-  setBiometricEnabled,
-  biometricCredentialId,
-  setBiometricCredentialId,
-  biometricDeviceName,
-  setBiometricDeviceName,
+  biometricDevices,
+  localBiometricDeviceUid,
+  cloudEmail,
   isBiometricSupported,
-  isRegisteringBiometric,
-  handleRegisterDeviceBiometric,
-  showToast,
+  isConnectingCloud = false,
+  onConnectGoogleCloud,
+  onOpenDeviceSettings,
 
   idleTimeoutAdminMinutes,
   setIdleTimeoutAdminMinutes,
@@ -64,9 +59,12 @@ export const Keamanan2FaTab: React.FC<Keamanan2FaTabProps> = ({
 
   onSave
 }) => {
+  const activeDevicesCount = biometricDevices.filter((d) => d.isActive).length;
+  const currentDevice = biometricDevices.find((d) => d.id === localBiometricDeviceUid) || null;
+
   return (
     <form onSubmit={onSave} className="space-y-6 animate-in fade-in duration-150">
-      
+
       {/* Section 5: Akun & Password Administrator */}
       <div className="bg-slate-900 p-6 rounded-3xl border border-slate-800 space-y-4">
         <h3 className="text-sm font-bold text-white flex items-center gap-2">
@@ -110,7 +108,7 @@ export const Keamanan2FaTab: React.FC<Keamanan2FaTabProps> = ({
           </div>
         </div>
         <p className="text-[11px] text-slate-500">
-          Username dan password ini digunakan saat login kembali setelah Anda melakukan Logout.
+          Username dan password ini digunakan sebagai akses lokal, selain opsi login cepat dengan Akun Google Cloud.
         </p>
       </div>
 
@@ -122,20 +120,16 @@ export const Keamanan2FaTab: React.FC<Keamanan2FaTabProps> = ({
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 <h3 className="text-sm font-bold text-white">
                   Keamanan 2 Langkah Saat Login (2FA / Biometrik & PIN)
                 </h3>
-                <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
-                  twoFactorEnabled 
-                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' 
-                    : 'bg-slate-800 text-slate-400 border-slate-700'
-                }`}>
-                  {twoFactorEnabled ? 'AKTIF' : 'NONAKTIF'}
+                <span className={`text-xs font-semibold ${twoFactorEnabled ? 'text-emerald-400' : 'text-slate-400'}`}>
+                  · {twoFactorEnabled ? 'Aktif' : 'Nonaktif'}
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Proteksi ganda saat login menggunakan sensor biometrik (sidik jari/kunci layar perangkat) dan 6-digit PIN keamanan layaknya keamanan mobile banking.
+                Proteksi ganda saat login menggunakan biometrik multi-perangkat (HP, Tablet, Laptop) dan 6-digit PIN keamanan terenkripsi SHA-256.
               </p>
             </div>
           </div>
@@ -147,6 +141,7 @@ export const Keamanan2FaTab: React.FC<Keamanan2FaTabProps> = ({
             className={`w-14 h-7 rounded-full transition-colors relative cursor-pointer shrink-0 ${
               twoFactorEnabled ? 'bg-emerald-500' : 'bg-slate-800'
             }`}
+            aria-label="Aktifkan atau nonaktifkan Keamanan 2 Langkah"
           >
             <div className={`w-6 h-6 rounded-full bg-slate-950 transition-transform ${
               twoFactorEnabled ? 'translate-x-7' : 'translate-x-0.5'
@@ -156,17 +151,17 @@ export const Keamanan2FaTab: React.FC<Keamanan2FaTabProps> = ({
 
         {twoFactorEnabled ? (
           <div className="space-y-4 pt-1 animate-in fade-in duration-200">
-            
+
             {/* Option 1: 6-Digit Security PIN */}
-            <div className="bg-slate-950/70 border border-slate-800 p-4 rounded-2xl space-y-2">
-              <div className="flex items-center justify-between">
+            <div className="bg-slate-950/70 border border-slate-800 p-4 rounded-2xl space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-bold text-white flex items-center gap-2">
                   <Lock className="w-4 h-4 text-emerald-400" />
                   <span>6-Digit PIN Keamanan Admin:</span>
                 </label>
-                <span className="text-[11px] font-mono text-slate-400">PIN Utama / Cadangan</span>
+                <span className="text-[11px] font-mono text-slate-400">PIN Utama · SHA-256</span>
               </div>
-              <div className="flex gap-3 items-center">
+              <div className="flex flex-col sm:flex-row gap-3 sm:items-center">
                 <input
                   type="password"
                   maxLength={6}
@@ -178,76 +173,80 @@ export const Keamanan2FaTab: React.FC<Keamanan2FaTabProps> = ({
                     setSecurityPin(val);
                   }}
                   placeholder="123456"
-                  className="w-40 bg-slate-900 border border-slate-700 text-emerald-400 font-mono text-base tracking-widest font-black rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-emerald-500 text-center"
+                  className="w-40 bg-slate-900 border border-slate-700 text-emerald-400 font-mono text-base tracking-widest font-black rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-emerald-500 text-center tabular-nums"
                 />
-                <p className="text-xs text-slate-400">
-                  Masukkan 6 angka PIN yang akan diminta saat login (Langkah ke-2).
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Digunakan untuk verifikasi login di perangkat baru, cadangan biometrik, dan konfirmasi penghapusan perangkat biometrik.
                 </p>
               </div>
             </div>
 
-            {/* Option 2: Device Biometric / Fingerprint Registration */}
-            <div className="bg-slate-950/70 border border-slate-800 p-4 rounded-2xl space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center shrink-0">
+            {/* Option 2: Multi-Device Biometric Summary & Shortcut to Pengaturan Perangkat */}
+            <div className="bg-slate-950/70 border border-slate-800 p-4 sm:p-5 rounded-2xl space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
                     <Fingerprint className="w-4 h-4" />
                   </div>
-                  <div>
-                    <h4 className="text-xs font-bold text-white flex items-center gap-2">
-                      <span>Biometrik Perangkat (Sidik Jari / Kunci Layar)</span>
-                      {biometricEnabled && biometricCredentialId && (
-                        <span className="text-[10px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.2 rounded-full">
-                          Terhubung
-                        </span>
-                      )}
+                  <div className="min-w-0 space-y-1">
+                    <h4 className="text-xs sm:text-sm font-bold text-white">
+                      Biometrik Multi-Perangkat (HP, Tablet & Laptop)
                     </h4>
-                    <p className="text-[11px] text-slate-400">
-                      {biometricDeviceName || (isBiometricSupported ? 'Sensor perangkat didukung oleh browser Anda' : 'Daftarkan sidik jari atau kunci layar perangkat ini')}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 tabular-nums">
+                      <span className="text-emerald-400 font-semibold">
+                        {activeDevicesCount} perangkat aktif
+                      </span>
+                      <span aria-hidden="true" className="text-slate-600">·</span>
+                      <span>Total {biometricDevices.length} terdaftar</span>
+                      <span aria-hidden="true" className="text-slate-600">·</span>
+                      <span>
+                        Perangkat ini:{' '}
+                        <strong className={currentDevice ? 'text-white' : 'text-slate-300'}>
+                          {currentDevice ? currentDevice.label : 'Belum terdaftar'}
+                        </strong>
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      {cloudEmail
+                        ? `Tersinkron ke Akun Cloud: ${cloudEmail}`
+                        : isBiometricSupported
+                        ? 'Setiap perangkat mendapat UID biometrik terpisah sehingga tidak saling menimpa.'
+                        : 'Buka di Tab Baru browser HTTPS untuk mendaftarkan sensor biometrik.'}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  {biometricEnabled && biometricCredentialId ? (
+                <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
+                  {!cloudEmail && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setBiometricEnabled(false);
-                        setBiometricCredentialId('');
-                        setBiometricDeviceName('');
-                        showToast('Sensor biometrik perangkat dinonaktifkan.', 'info');
-                      }}
-                      className="text-xs bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 px-3 py-2 rounded-xl transition-all cursor-pointer font-semibold"
+                      onClick={onConnectGoogleCloud}
+                      disabled={isConnectingCloud}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-slate-200 border border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      Hapus Biometrik
+                      <Cloud className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>{isConnectingCloud ? 'Menghubungkan...' : 'Hubungkan Google Cloud'}</span>
                     </button>
-                  ) : (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleRegisterDeviceBiometric}
-                        disabled={isRegisteringBiometric}
-                        className="text-xs bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold px-3.5 py-2 rounded-xl shadow-lg shadow-emerald-500/20 transition-all cursor-pointer flex items-center gap-1.5"
-                      >
-                        <Fingerprint className="w-3.5 h-3.5" />
-                        <span>{isRegisteringBiometric ? 'Menghubungkan Sensor...' : 'Daftarkan Biometrik'}</span>
-                      </button>
-                    </div>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={onOpenDeviceSettings}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>Kelola Perangkat</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
 
-              <div className="text-[11px] text-slate-400 leading-relaxed border-t border-slate-900 pt-2 space-y-1.5">
-                <p className="text-slate-300 font-medium flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Panduan Biometrik & Keamanan 2 Langkah:</span>
+              <div className="text-[11px] text-slate-400 leading-relaxed border-t border-slate-800/80 pt-3 space-y-1">
+                <p className="text-slate-300 font-medium">
+                  Arsitektur Multi-Perangkat Permanen:
                 </p>
-                <p className="text-slate-400 text-[11px]">
-                  1. <strong>6-Digit PIN Keamanan (Wajib Diatur):</strong> Selalu berfungsi sebagai autentikasi 2FA utama & cadangan tanpa batasan browser.
-                </p>
-                <p className="text-slate-400 text-[11px]">
-                  2. <strong>Sensor Biometrik (Opsional):</strong> Menggunakan fitur WebAuthn browser. Jika Anda berada di iframe preview, buka tautan aplikasi di <strong>Tab Baru (New Tab)</strong> browser agar izin sensor perangkat diberikan penuh oleh OS/Browser.
+                <p>
+                  Daftar perangkat disimpan per-UID di Cloud Firestore. Mendaftarkan laptop atau tablet baru tidak akan menghapus akses biometrik HP Anda, dan setiap perangkat dapat diberi label, dijeda, atau dicabut aksesnya melalui menu <strong className="text-slate-200">Pengaturan Perangkat</strong>.
                 </p>
               </div>
             </div>
@@ -269,16 +268,16 @@ export const Keamanan2FaTab: React.FC<Keamanan2FaTabProps> = ({
               <Timer className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 <h3 className="text-sm font-bold text-white">
                   Batas Waktu Idle (Sesi Berakhir Otomatis)
                 </h3>
-                <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
+                <span className={`text-xs font-semibold ${
                   idleTimeoutAdminMinutes > 0 || idleTimeoutStudentMinutes > 0
-                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                    ? 'text-emerald-400'
+                    : 'text-slate-400'
                 }`}>
-                  {idleTimeoutAdminMinutes > 0 || idleTimeoutStudentMinutes > 0 ? 'PROTEKSI AKTIF' : 'NONAKTIF'}
+                  · {idleTimeoutAdminMinutes > 0 || idleTimeoutStudentMinutes > 0 ? 'Proteksi Aktif' : 'Nonaktif'}
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
@@ -296,7 +295,7 @@ export const Keamanan2FaTab: React.FC<Keamanan2FaTabProps> = ({
                 <Clock className="w-4 h-4 text-emerald-400" />
                 <span>Batas Waktu Idle Admin:</span>
               </label>
-              <span className="text-[10px] font-mono text-emerald-400 font-semibold">
+              <span className="text-[11px] font-mono text-emerald-400 font-semibold tabular-nums">
                 {idleTimeoutAdminMinutes === 0 ? 'Nonaktif' : `${idleTimeoutAdminMinutes} Menit`}
               </span>
             </div>
@@ -325,7 +324,7 @@ export const Keamanan2FaTab: React.FC<Keamanan2FaTabProps> = ({
                 <ShieldAlert className="w-4 h-4 text-amber-400" />
                 <span>Batas Waktu Idle Siswa:</span>
               </label>
-              <span className="text-[10px] font-mono text-amber-400 font-semibold">
+              <span className="text-[11px] font-mono text-amber-400 font-semibold tabular-nums">
                 {idleTimeoutStudentMinutes === 0 ? 'Nonaktif' : `${idleTimeoutStudentMinutes} Menit`}
               </span>
             </div>

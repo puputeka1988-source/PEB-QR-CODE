@@ -1,15 +1,21 @@
 /**
- * WebAuthn & Device Biometric / Screen Lock Helper Utilities
- * Compatible with modern browsers supporting Web Authentication API (navigator.credentials).
+ * WebAuthn Multi-Device Biometric & Security Utilities
+ * Supports unique per-device Biometric UIDs under one shared parent Account UID,
+ * Passkey (residentKey: preferred), SHA-256 PIN hashing, and device metadata detection.
  */
 
+import { BiometricDeviceRecord, BiometricDeviceType } from '../types';
+
 export interface BiometricCredential {
-  id: string; // Base64 encoded credential ID
+  id: string; // Base64URL encoded credential ID
   rawId: string;
   type: string;
   createdAt: number;
   deviceName?: string;
 }
+
+const LOCAL_DEVICE_UID_KEY = 'qr_presensi_local_biometric_device_uid';
+const LOCAL_CREDENTIAL_ID_KEY = 'qr_presensi_local_biometric_cred_id';
 
 // Convert ArrayBuffer to Base64URL string
 export function bufferToBase64(buffer: ArrayBuffer): string {
@@ -45,6 +51,156 @@ export function generateRandomChallenge(length = 32): Uint8Array {
 }
 
 /**
+ * Generate a unique Biometric Device UID (strictly alphanumeric + hyphen, safe as Firestore doc ID)
+ */
+export function generateDeviceBiometricUid(): string {
+  const ts = Date.now().toString(36);
+  const bytes = new Uint8Array(6);
+  window.crypto.getRandomValues(bytes);
+  const rand = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `dev-${ts}-${rand}`;
+}
+
+/**
+ * Local device marker storage (used only to highlight "Perangkat Ini" in UI and optimize Step 2 login)
+ */
+export function getLocalBiometricDeviceUid(): string | null {
+  try {
+    return localStorage.getItem(LOCAL_DEVICE_UID_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setLocalBiometricDeviceIdentity(deviceUid: string, credentialId: string): void {
+  try {
+    localStorage.setItem(LOCAL_DEVICE_UID_KEY, deviceUid);
+    localStorage.setItem(LOCAL_CREDENTIAL_ID_KEY, credentialId);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getLocalBiometricCredentialId(): string | null {
+  try {
+    return localStorage.getItem(LOCAL_CREDENTIAL_ID_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function clearLocalBiometricDeviceIdentity(): void {
+  try {
+    localStorage.removeItem(LOCAL_DEVICE_UID_KEY);
+    localStorage.removeItem(LOCAL_CREDENTIAL_ID_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Detect current device type, OS, browser, and suggested human-friendly label
+ */
+export function detectCurrentDeviceMeta(): {
+  deviceType: BiometricDeviceType;
+  os: string;
+  browser: string;
+  suggestedLabel: string;
+} {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const platform = typeof navigator !== 'undefined' ? (navigator.platform || '') : '';
+  const maxTouchPoints = typeof navigator !== 'undefined' ? (navigator.maxTouchPoints || 0) : 0;
+
+  // Detect OS
+  let os = 'Sistem Lainnya';
+  const isIpadDesktopMode = /macintosh/i.test(ua) && maxTouchPoints > 1;
+  if (/android/i.test(ua)) os = 'Android';
+  else if (/ipad/i.test(ua) || isIpadDesktopMode) os = 'iPadOS';
+  else if (/iphone|ipod/i.test(ua)) os = 'iOS';
+  else if (/windows/i.test(ua)) os = 'Windows';
+  else if (/macintosh|mac os x/i.test(ua)) os = 'macOS';
+  else if (/cros/i.test(ua)) os = 'ChromeOS';
+  else if (/linux/i.test(ua) || /linux/i.test(platform)) os = 'Linux';
+
+  // Detect Device Type
+  let deviceType: BiometricDeviceType = 'desktop';
+  if (/ipad|tablet|playbook|silk/i.test(ua) || isIpadDesktopMode || (/android/i.test(ua) && !/mobile/i.test(ua))) {
+    deviceType = 'tablet';
+  } else if (/iphone|ipod|android.*mobile|windows phone|mobile/i.test(ua)) {
+    deviceType = 'mobile';
+  }
+
+  // Detect Browser
+  let browser = 'Browser';
+  if (/edg\//i.test(ua)) browser = 'Microsoft Edge';
+  else if (/opr\/|opera/i.test(ua)) browser = 'Opera';
+  else if (/firefox|fxios/i.test(ua)) browser = 'Firefox';
+  else if (/chrome|crios/i.test(ua)) browser = 'Google Chrome';
+  else if (/safari/i.test(ua)) browser = 'Safari';
+
+  // Build suggested label
+  let suggestedLabel = 'Perangkat Admin';
+  if (deviceType === 'mobile') {
+    suggestedLabel = os === 'iOS' ? 'iPhone Pribadi' : `HP ${os}`;
+  } else if (deviceType === 'tablet') {
+    suggestedLabel = os === 'iPadOS' ? 'iPad Sekolah' : `Tablet ${os}`;
+  } else {
+    suggestedLabel = os === 'macOS' ? 'MacBook / Mac' : `Laptop ${os}`;
+  }
+
+  return { deviceType, os, browser, suggestedLabel };
+}
+
+/**
+ * SHA-256 Hashing for 6-Digit Security PIN (never store raw PIN in cloud profile)
+ */
+export async function hashSecurityPin(pin: string, accountSalt = 'qr-presensi-2fa-v2'): Promise<string> {
+  const normalized = `${accountSalt}::${pin.trim()}`;
+  if (typeof window !== 'undefined' && window.crypto?.subtle) {
+    const encoder = new TextEncoder();
+    const data = encoder.encode(normalized);
+    const hashBuffer = await window.crypto.subtle.digest('SHA-256', data);
+    const hashArray = Array.from(new Uint8Array(hashBuffer));
+    return 'sha256:' + hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  // Fallback deterministic digest if SubtleCrypto unavailable in non-secure context
+  let hash = 0;
+  for (let i = 0; i < normalized.length; i++) {
+    hash = ((hash << 5) - hash + normalized.charCodeAt(i)) | 0;
+  }
+  return 'fallback:' + Math.abs(hash).toString(16);
+}
+
+/**
+ * Verify 6-digit PIN against SHA-256 hash (with seamless fallback to legacy plain PIN)
+ */
+export async function verifySecurityPin(
+  inputPin: string,
+  savedPinHash?: string,
+  legacyPlainPin?: string,
+  accountSalt = 'qr-presensi-2fa-v2'
+): Promise<boolean> {
+  const cleaned = (inputPin || '').trim();
+  if (!cleaned) return false;
+
+  if (savedPinHash && savedPinHash.startsWith('sha256:')) {
+    const candidateHash = await hashSecurityPin(cleaned, accountSalt);
+    if (candidateHash === savedPinHash) return true;
+  }
+
+  if (legacyPlainPin && cleaned === legacyPlainPin.trim()) {
+    return true;
+  }
+
+  // Default fallback only if neither hash nor legacy PIN was ever set
+  if (!savedPinHash && !legacyPlainPin && cleaned === '123456') {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Check if WebAuthn / Platform Authenticator (Fingerprint/FaceID/Windows Hello/Screen Lock) is supported
  */
 export async function isBiometricAvailable(): Promise<boolean> {
@@ -52,22 +208,19 @@ export async function isBiometricAvailable(): Promise<boolean> {
     if (!window.PublicKeyCredential) {
       return false;
     }
-    // Check if inside an iframe where publickey-credentials-create is not delegated
     if (window.self !== window.top) {
-      // In an iframe context, check if permissions policy allows publickey-credentials-create/get
       try {
         if ((document as any).featurePolicy && typeof (document as any).featurePolicy.allowsFeature === 'function') {
           if (!(document as any).featurePolicy.allowsFeature('publickey-credentials-create')) {
             return false;
           }
         }
-      } catch (e) {
+      } catch {
         // ignore
       }
     }
     if (typeof window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable === 'function') {
-      const available = await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
-      return available;
+      return await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
     }
     return true;
   } catch (e) {
@@ -76,18 +229,28 @@ export async function isBiometricAvailable(): Promise<boolean> {
   }
 }
 
+export interface RegisterBiometricOptions {
+  accountUid: string;
+  username: string;
+  displayName?: string;
+  label?: string;
+  notes?: string;
+}
+
 /**
- * Register biometric / platform authenticator for the current device
+ * Register a new biometric credential with a UNIQUE Device Biometric UID under the parent Account UID.
+ * Because user.id combines accountUid + unique deviceUid, registering on Tablet/Laptop will NEVER
+ * overwrite HP credentials in either Firestore or OS Passkey managers (Google/Apple/Windows).
  */
-export async function registerBiometric(username: string, displayName = 'Admin Presensi'): Promise<{ success: boolean; credential?: BiometricCredential; error?: string; isIframeError?: boolean }> {
+export async function registerBiometricDevice(
+  options: RegisterBiometricOptions
+): Promise<{ success: boolean; device?: BiometricDeviceRecord; error?: string; isIframeError?: boolean }> {
   try {
     if (!window.PublicKeyCredential) {
       return { success: false, error: 'Browser ini belum mendukung Web Authentication (WebAuthn).' };
     }
 
-    // Check iframe restriction
     if (window.self !== window.top) {
-      // In iframe preview environment, WebAuthn may be restricted by browser security policies
       try {
         if ((document as any).featurePolicy && !(document as any).featurePolicy.allowsFeature('publickey-credentials-create')) {
           return {
@@ -96,33 +259,41 @@ export async function registerBiometric(username: string, displayName = 'Admin P
             error: 'Fitur biometrik dibatasi oleh browser di dalam iframe preview. Buka aplikasi di Tab Baru (New Tab) browser Anda untuk mendaftarkan sidik jari/kunci layar.'
           };
         }
-      } catch (e) {
+      } catch {
         // proceed
       }
     }
 
-    const userIdBytes = new Uint8Array(16);
-    window.crypto.getRandomValues(userIdBytes);
+    const deviceUid = generateDeviceBiometricUid();
+    const meta = detectCurrentDeviceMeta();
+    const cleanLabel = (options.label || '').trim() || meta.suggestedLabel;
+    const cleanNotes = (options.notes || '').trim();
+    const rpId = window.location.hostname || undefined;
+
+    // Combine parent accountUid + unique deviceUid into a max-64-byte WebAuthn user handle
+    const handleStr = `${options.accountUid.slice(0, 28)}::${deviceUid}`;
+    const userIdBytes = new TextEncoder().encode(handleStr).slice(0, 64);
     const challenge = generateRandomChallenge(32);
 
     const publicKeyCredentialCreationOptions: PublicKeyCredentialCreationOptions = {
       challenge,
       rp: {
         name: 'QR-Presensi Digital',
-        id: window.location.hostname || undefined
+        id: rpId
       },
       user: {
         id: userIdBytes,
-        name: username,
-        displayName: displayName
+        name: `${options.username || 'admin'} (${cleanLabel})`,
+        displayName: `${options.displayName || 'Admin Presensi'} - ${cleanLabel}`
       },
       pubKeyCredParams: [
-        { alg: -7, type: 'public-key' }, // ES256
-        { alg: -257, type: 'public-key' } // RS256
+        { alg: -7, type: 'public-key' },   // ES256
+        { alg: -257, type: 'public-key' }  // RS256
       ],
       authenticatorSelection: {
-        authenticatorAttachment: 'platform', // Fingerprint, Face ID, Screen Lock, Windows Hello
+        authenticatorAttachment: 'platform',
         userVerification: 'preferred',
+        residentKey: 'preferred',
         requireResidentKey: false
       },
       timeout: 60000,
@@ -138,22 +309,26 @@ export async function registerBiometric(username: string, displayName = 'Admin P
     }
 
     const credId = bufferToBase64(credential.rawId);
-    const userAgent = navigator.userAgent;
-    let deviceName = 'Perangkat Ini';
-    if (/android/i.test(userAgent)) deviceName = 'Perangkat Android (Sidik Jari / Kunci Layar)';
-    else if (/iphone|ipad|ipod/i.test(userAgent)) deviceName = 'Perangkat Apple (Touch ID / Face ID)';
-    else if (/windows/i.test(userAgent)) deviceName = 'Komputer Windows (Windows Hello)';
-    else if (/macintosh/i.test(userAgent)) deviceName = 'Mac (Touch ID / Apple)';
+    const nowIso = new Date().toISOString();
 
-    const result: BiometricCredential = {
-      id: credId,
-      rawId: credId,
-      type: credential.type,
-      createdAt: Date.now(),
-      deviceName
+    const deviceRecord: BiometricDeviceRecord = {
+      id: deviceUid,
+      accountUid: options.accountUid,
+      credentialId: credId,
+      label: cleanLabel,
+      notes: cleanNotes || undefined,
+      deviceType: meta.deviceType,
+      os: meta.os,
+      browser: meta.browser,
+      isActive: true,
+      rpId: rpId || 'localhost',
+      registeredAt: nowIso,
+      lastUsedAt: nowIso
     };
 
-    return { success: true, credential: result };
+    setLocalBiometricDeviceIdentity(deviceUid, credId);
+
+    return { success: true, device: deviceRecord };
   } catch (err: any) {
     console.warn('Biometric registration info:', err);
     const errMsg = err?.message || '';
@@ -175,9 +350,39 @@ export async function registerBiometric(username: string, displayName = 'Admin P
 }
 
 /**
- * Authenticate with registered biometric credential
+ * Backward-compatible wrapper for legacy callers
  */
-export async function authenticateBiometric(allowedCredentialId?: string): Promise<{ success: boolean; error?: string; isIframeError?: boolean }> {
+export async function registerBiometric(
+  username: string,
+  displayName = 'Admin Presensi'
+): Promise<{ success: boolean; credential?: BiometricCredential; error?: string; isIframeError?: boolean }> {
+  const res = await registerBiometricDevice({
+    accountUid: username || 'admin',
+    username,
+    displayName
+  });
+  if (res.success && res.device) {
+    return {
+      success: true,
+      credential: {
+        id: res.device.credentialId,
+        rawId: res.device.credentialId,
+        type: 'public-key',
+        createdAt: Date.now(),
+        deviceName: res.device.label
+      }
+    };
+  }
+  return { success: false, error: res.error, isIframeError: res.isIframeError };
+}
+
+/**
+ * Authenticate with ANY active registered biometric credential across the user's multi-device list.
+ * Returns matchedCredentialId so the app can verify device active status & update lastUsedAt.
+ */
+export async function authenticateBiometric(
+  allowedCredentialIds?: string | string[]
+): Promise<{ success: boolean; matchedCredentialId?: string; error?: string; isIframeError?: boolean }> {
   try {
     if (!window.PublicKeyCredential) {
       return { success: false, error: 'Web Authentication tidak didukung di perangkat ini.' };
@@ -185,13 +390,26 @@ export async function authenticateBiometric(allowedCredentialId?: string): Promi
 
     const challenge = generateRandomChallenge(32);
 
+    const idList: string[] = Array.isArray(allowedCredentialIds)
+      ? allowedCredentialIds.filter(Boolean)
+      : allowedCredentialIds
+        ? [allowedCredentialIds]
+        : [];
+
+    // Deduplicate while prioritizing local device's credentialId if present
+    const localCredId = getLocalBiometricCredentialId();
+    const uniqueIds = Array.from(new Set(idList));
+    if (localCredId && uniqueIds.includes(localCredId)) {
+      uniqueIds.sort((a, b) => (a === localCredId ? -1 : b === localCredId ? 1 : 0));
+    }
+
     const allowCredentials: PublicKeyCredentialDescriptor[] = [];
-    if (allowedCredentialId) {
+    for (const credId of uniqueIds) {
       try {
         allowCredentials.push({
-          id: base64ToBuffer(allowedCredentialId),
+          id: base64ToBuffer(credId),
           type: 'public-key',
-          transports: ['internal']
+          transports: ['internal', 'hybrid']
         });
       } catch (e) {
         console.warn('Could not parse allowed credential ID buffer:', e);
@@ -206,12 +424,13 @@ export async function authenticateBiometric(allowedCredentialId?: string): Promi
       allowCredentials: allowCredentials.length > 0 ? allowCredentials : undefined
     };
 
-    const assertion = await navigator.credentials.get({
+    const assertion = (await navigator.credentials.get({
       publicKey: publicKeyCredentialRequestOptions
-    });
+    })) as PublicKeyCredential | null;
 
     if (assertion) {
-      return { success: true };
+      const matchedCredentialId = assertion.rawId ? bufferToBase64(assertion.rawId) : assertion.id;
+      return { success: true, matchedCredentialId };
     }
 
     return { success: false, error: 'Verifikasi biometrik tidak valid.' };
@@ -226,7 +445,7 @@ export async function authenticateBiometric(allowedCredentialId?: string): Promi
       };
     }
     if (err.name === 'NotAllowedError') {
-      return { success: false, error: 'Verifikasi biometrik dibatalkan atau tidak cocok.' };
+      return { success: false, error: 'Verifikasi biometrik dibatalkan atau perangkat ini belum terdaftar.' };
     }
     return { success: false, error: err.message || 'Verifikasi biometrik gagal.' };
   }

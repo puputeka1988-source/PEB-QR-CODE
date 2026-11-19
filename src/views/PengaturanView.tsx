@@ -7,12 +7,13 @@ import {
   Trash2, RefreshCw, X, Calendar, FileCheck, CheckCheck
 } from 'lucide-react';
 import { FullBackupPayload, validateBackupJson, downloadBackupJson } from '../utils/backupRestore';
-import { registerBiometric, isBiometricAvailable } from '../utils/biometricAuth';
+import { isBiometricAvailable } from '../utils/biometricAuth';
 import { SubNavHeader } from '../components/layout/SubNavHeader';
 import { ProfilSekolahTab } from './pengaturan/components/ProfilSekolahTab';
 import { JamAbsensiTab } from './pengaturan/components/JamAbsensiTab';
 import { TahunAjaranTab } from './pengaturan/components/TahunAjaranTab';
 import { Keamanan2FaTab } from './pengaturan/components/Keamanan2FaTab';
+import { PengaturanPerangkatTab } from './pengaturan/components/PengaturanPerangkatTab';
 import { TemaTampilanTab } from './pengaturan/components/TemaTampilanTab';
 import { BackupRestoreTab } from './pengaturan/components/BackupRestoreTab';
 import { ChangelogTab } from './pengaturan/components/ChangelogTab';
@@ -27,7 +28,9 @@ export const PengaturanView: React.FC = () => {
     deleteAcademicYear, setActiveAcademicYear, toggleArchiveAcademicYear,
     students, attendance, journals,
     exportBackupJson, restoreFullBackup, autoSnapshot,
-    setIsKioskMode, getActiveSubTab, setActiveSubTab
+    setIsKioskMode, getActiveSubTab, setActiveSubTab,
+    biometricDevices, localBiometricDeviceUid, cloudUser,
+    linkGoogleCloudAccount, saveAdminSecurityPin
   } = useApp();
 
   const activeSubTab = getActiveSubTab('Pengaturan') || 'profil-sekolah';
@@ -124,14 +127,11 @@ export const PengaturanView: React.FC = () => {
   const [adminUsername, setAdminUsername] = useState(settings.adminUsername || 'admin');
   const [adminPassword, setAdminPassword] = useState(settings.adminPassword || 'admin123');
 
-  // Keamanan 2 Langkah (2FA & Biometrik / PIN)
+  // Keamanan 2 Langkah (2FA & Multi-Device Biometrik / PIN)
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(settings.twoFactorEnabled ?? false);
   const [securityPin, setSecurityPin] = useState(settings.securityPin || '123456');
-  const [biometricEnabled, setBiometricEnabled] = useState(settings.biometricEnabled ?? false);
-  const [biometricCredentialId, setBiometricCredentialId] = useState(settings.biometricCredentialId || '');
-  const [biometricDeviceName, setBiometricDeviceName] = useState(settings.biometricDeviceName || '');
-  const [isRegisteringBiometric, setIsRegisteringBiometric] = useState(false);
   const [isBiometricSupported, setIsBiometricSupported] = useState(false);
+  const [isConnectingCloud, setIsConnectingCloud] = useState(false);
 
   // Batas Waktu Idle / Sesi Berakhir Otomatis
   const [idleTimeoutAdminMinutes, setIdleTimeoutAdminMinutes] = useState<number>(
@@ -150,22 +150,12 @@ export const PengaturanView: React.FC = () => {
     isBiometricAvailable().then((supported) => setIsBiometricSupported(supported));
   }, []);
 
-  const handleRegisterDeviceBiometric = async () => {
-    setIsRegisteringBiometric(true);
+  const handleConnectGoogleCloud = async () => {
+    setIsConnectingCloud(true);
     try {
-      const res = await registerBiometric(adminUsername || 'admin', 'Admin ' + (settings.sekolah || 'Sekolah'));
-      if (res.success && res.credential) {
-        setBiometricCredentialId(res.credential.id);
-        setBiometricDeviceName(res.credential.deviceName || 'Perangkat Terdaftar');
-        setBiometricEnabled(true);
-        showToast('Sensor biometrik perangkat berhasil didaftarkan!', 'success');
-      } else {
-        showToast(res.error || 'Pendaftaran biometrik gagal.', 'error');
-      }
-    } catch (err: any) {
-      showToast('Gagal menghubungkan ke sensor biometrik.', 'error');
+      await linkGoogleCloudAccount();
     } finally {
-      setIsRegisteringBiometric(false);
+      setIsConnectingCloud(false);
     }
   };
 
@@ -572,12 +562,12 @@ export const PengaturanView: React.FC = () => {
       themeFontWeight: themeFontWeightState,
       twoFactorEnabled,
       securityPin: securityPin.trim() || '123456',
-      biometricEnabled,
-      biometricCredentialId,
-      biometricDeviceName,
       idleTimeoutAdminMinutes,
       idleTimeoutStudentMinutes
     });
+    if (/^\d{6}$/.test(securityPin.trim())) {
+      void saveAdminSecurityPin(securityPin.trim());
+    }
   };
 
   const handleClearLogs = () => {
@@ -601,7 +591,8 @@ export const PengaturanView: React.FC = () => {
         activeSubTab={activeSubTab}
         onSelectSubTab={(subId) => setActiveSubTab('Pengaturan', subId)}
         badgeCounts={{
-          'tahun-ajaran': academicYears.length
+          'tahun-ajaran': academicYears.length,
+          'pengaturan-perangkat': biometricDevices.length
         }}
       />
 
@@ -687,22 +678,24 @@ export const PengaturanView: React.FC = () => {
               setTwoFactorEnabled={setTwoFactorEnabled}
               securityPin={securityPin}
               setSecurityPin={setSecurityPin}
-              biometricEnabled={biometricEnabled}
-              setBiometricEnabled={setBiometricEnabled}
-              biometricCredentialId={biometricCredentialId}
-              setBiometricCredentialId={setBiometricCredentialId}
-              biometricDeviceName={biometricDeviceName}
-              setBiometricDeviceName={setBiometricDeviceName}
+              biometricDevices={biometricDevices}
+              localBiometricDeviceUid={localBiometricDeviceUid}
+              cloudEmail={cloudUser?.email || settings.linkedCloudEmail}
               isBiometricSupported={isBiometricSupported}
-              isRegisteringBiometric={isRegisteringBiometric}
-              handleRegisterDeviceBiometric={handleRegisterDeviceBiometric}
-              showToast={showToast}
+              isConnectingCloud={isConnectingCloud}
+              onConnectGoogleCloud={handleConnectGoogleCloud}
+              onOpenDeviceSettings={() => setActiveSubTab('Pengaturan', 'pengaturan-perangkat')}
               idleTimeoutAdminMinutes={idleTimeoutAdminMinutes}
               setIdleTimeoutAdminMinutes={setIdleTimeoutAdminMinutes}
               idleTimeoutStudentMinutes={idleTimeoutStudentMinutes}
               setIdleTimeoutStudentMinutes={setIdleTimeoutStudentMinutes}
               onSave={handleSave}
             />
+          )}
+
+          {/* Sub Tab 4.5: Pengaturan Perangkat (Biometrik Multi-Device) */}
+          {activeSubTab === 'pengaturan-perangkat' && (
+            <PengaturanPerangkatTab />
           )}
 
           {/* Sub Tab 5: Tema & Warna Aksen */}

@@ -9,7 +9,7 @@ import {
   GraduationCap, Award, ChevronDown, ChevronRight, BarChart3, UserCheck, 
   Monitor, UserPlus, FileSpreadsheet, Printer, Palette, Eye, Clock, 
   Sliders, FileText, Percent, CalendarDays, ShieldCheck, HardDrive, Sparkles,
-  PanelLeftClose, PanelLeftOpen, Megaphone, Send, Bell
+  PanelLeftClose, PanelLeftOpen, Megaphone, Send, Bell, Smartphone
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -47,7 +47,8 @@ const ICON_MAP: Record<string, React.ElementType> = {
   CalendarDays,
   ShieldCheck,
   HardDrive,
-  Sparkles
+  Sparkles,
+  Smartphone
 };
 
 export const Sidebar: React.FC<SidebarProps> = ({ 

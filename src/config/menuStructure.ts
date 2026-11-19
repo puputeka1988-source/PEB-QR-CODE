@@ -356,8 +356,15 @@ export const MENU_STRUCTURE: MenuItemConfig[] = [
         id: 'keamanan-2fa',
         label: 'Keamanan & 2FA Biometrik',
         shortLabel: 'Keamanan & 2FA',
-        description: 'Akun Administrator, sandi, PIN 6-Digit & sensor sidik jari perangkat',
+        description: 'Akun Administrator, sandi, PIN 6-Digit & proteksi login 2 langkah',
         iconName: 'ShieldCheck'
+      },
+      {
+        id: 'pengaturan-perangkat',
+        label: 'Pengaturan Perangkat',
+        shortLabel: 'Perangkat Biometrik',
+        description: 'Kelola daftar perangkat tersinkronisasi biometrik, label nama & cabut akses perangkat',
+        iconName: 'Smartphone'
       },
       {
         id: 'tema-tampilan',

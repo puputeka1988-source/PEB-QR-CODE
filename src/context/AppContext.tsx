@@ -1,14 +1,24 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useMemo } from 'react';
 import { useTheme } from './ThemeContext';
-import { Student, StudentStatus, AttendanceRecord, AppSettings, TabType, ToastNotification, AttendanceStatus, TeachingJournal, ThemeMode, ThemeAccent, ThemeFont, ThemeFontSize, ThemeContrastMode, ThemeFontWeight, AcademicYear, ClassGradeSheet, TeachingScheduleItem, Announcement, OfflineQueueItem } from '../types';
+import { Student, StudentStatus, AttendanceRecord, AppSettings, TabType, ToastNotification, AttendanceStatus, TeachingJournal, ThemeMode, ThemeAccent, ThemeFont, ThemeFontSize, ThemeContrastMode, ThemeFontWeight, AcademicYear, ClassGradeSheet, TeachingScheduleItem, Announcement, OfflineQueueItem, BiometricDeviceRecord, CloudAdminUser } from '../types';
 import { INITIAL_STUDENTS, generateSampleAttendance, INITIAL_ACADEMIC_YEARS, INITIAL_TEACHING_SCHEDULES, INITIAL_ANNOUNCEMENTS } from '../utils/sampleData';
 import { audioFeedback } from '../utils/audio';
 import { cleanDateFormat, cleanTimeFormat, sortStudents, formatIndonesianDayAndDate, getCurrentDateInTimezone, getCurrentTimeInTimezone, formatTimeWithTimezone, getTimezoneIana } from '../utils/formatters';
 import { applyThemeCustomColors } from '../utils/themeUtils';
+import {
+  registerBiometricDevice,
+  verifySecurityPin,
+  hashSecurityPin,
+  getLocalBiometricDeviceUid,
+  setLocalBiometricDeviceIdentity,
+  clearLocalBiometricDeviceIdentity,
+  detectCurrentDeviceMeta
+} from '../utils/biometricAuth';
 import { 
-  collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc 
+  collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, query, where, getDoc
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import { db, auth, googleProvider } from '../lib/firebase';
 import { 
   safeFirestoreWrite, executeChunkedBatch, OperationType, handleFirestoreError 
 } from '../lib/firestoreWriter';
@@ -135,10 +145,24 @@ interface AppContextType {
   setSelectedStudentForCard: (student: Student | null) => void;
   isLoggedIn: boolean;
   login: (u: string, p: string) => boolean | { requires2FA: boolean };
-  verify2FA: (pin?: string, isBiometricSuccess?: boolean) => boolean;
+  loginWithGoogle: () => Promise<{ success: boolean; requires2FA?: boolean; message?: string }>;
+  verify2FA: (pin?: string, isBiometricSuccess?: boolean, matchedCredentialId?: string) => Promise<boolean>;
   cancel2FA: () => void;
   is2FAPending: boolean;
   logout: () => void;
+  // Cloud Identity (Firebase Auth) & Multi-Device Biometric Management (Option A)
+  cloudUser: CloudAdminUser | null;
+  isAuthReady: boolean;
+  activeAccountUid: string;
+  biometricDevices: BiometricDeviceRecord[];
+  localBiometricDeviceUid: string | null;
+  linkGoogleCloudAccount: () => Promise<{ success: boolean; message?: string }>;
+  unlinkGoogleCloudAccount: () => Promise<void>;
+  registerNewBiometricDevice: (label: string, notes?: string) => Promise<{ success: boolean; device?: BiometricDeviceRecord; error?: string }>;
+  updateBiometricDevice: (deviceId: string, updates: { label?: string; notes?: string; isActive?: boolean }) => Promise<boolean>;
+  deleteBiometricDevice: (deviceId: string, securityPinInput: string) => Promise<{ success: boolean; message: string }>;
+  verifyAdminPin: (pin: string) => Promise<boolean>;
+  saveAdminSecurityPin: (pin: string) => Promise<void>;
   // Announcements and Broadcasts
   announcements: Announcement[];
   addAnnouncement: (item: Omit<Announcement, 'id' | 'createdAt' | 'date' | 'time'> & { date?: string; time?: string }) => Announcement;
@@ -770,6 +794,138 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     };
   }, []);
 
+  // ---------------------------------------------------------------------------
+  // FIREBASE AUTHENTICATION & MULTI-DEVICE BIOMETRIC CLOUD SYNC (OPTION A)
+  // ---------------------------------------------------------------------------
+  const [cloudUser, setCloudUser] = useState<CloudAdminUser | null>(null);
+  const [isAuthReady, setIsAuthReady] = useState<boolean>(false);
+  const [cloudBiometricDevices, setCloudBiometricDevices] = useState<BiometricDeviceRecord[] | null>(null);
+  const [cloudSecurityPinHash, setCloudSecurityPinHash] = useState<string | undefined>(undefined);
+  const [localBiometricDeviceUid, setLocalBiometricDeviceUid] = useState<string | null>(() => getLocalBiometricDeviceUid());
+
+  // Listen to Firebase Auth state changes
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser) {
+        setCloudUser({
+          uid: fbUser.uid,
+          email: fbUser.email,
+          displayName: fbUser.displayName,
+          photoURL: fbUser.photoURL,
+          emailVerified: fbUser.emailVerified
+        });
+      } else {
+        setCloudUser(null);
+        setCloudBiometricDevices(null);
+        setCloudSecurityPinHash(undefined);
+      }
+      setIsAuthReady(true);
+    });
+    return () => unsubAuth();
+  }, []);
+
+  // Sync user cloud profile & multi-device biometric subcollection when Firebase Auth is active
+  useEffect(() => {
+    if (!cloudUser?.uid) {
+      setCloudBiometricDevices(null);
+      return;
+    }
+
+    const userDocRef = doc(db, 'users', cloudUser.uid);
+    const unsubProfile = onSnapshot(
+      userDocRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          if (typeof data.securityPinHash === 'string') {
+            setCloudSecurityPinHash(data.securityPinHash);
+          }
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, `users/${cloudUser.uid}`)
+    );
+
+    const devicesQuery = query(
+      collection(db, 'users', cloudUser.uid, 'biometric_devices'),
+      where('accountUid', '==', cloudUser.uid)
+    );
+    const unsubDevices = onSnapshot(
+      devicesQuery,
+      (snap) => {
+        const loaded: BiometricDeviceRecord[] = snap.docs.map(d => ({
+          ...(d.data() as BiometricDeviceRecord),
+          id: d.id
+        }));
+        loaded.sort((a, b) => (b.registeredAt || '').localeCompare(a.registeredAt || ''));
+        setCloudBiometricDevices(loaded);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `users/${cloudUser.uid}/biometric_devices`)
+    );
+
+    return () => {
+      unsubProfile();
+      unsubDevices();
+    };
+  }, [cloudUser?.uid]);
+
+  const activeAccountUid = useMemo<string>(() => {
+    if (cloudUser?.uid) return cloudUser.uid;
+    if (settings.linkedCloudUid) return settings.linkedCloudUid;
+    return `local-admin-${(settings.adminUsername || 'admin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'admin'}`;
+  }, [cloudUser?.uid, settings.linkedCloudUid, settings.adminUsername]);
+
+  // Unified multi-device biometric registry (merges cloud subcollection + settings array + legacy single-slot fallback)
+  const biometricDevices = useMemo<BiometricDeviceRecord[]>(() => {
+    const map = new Map<string, BiometricDeviceRecord>();
+
+    // 1. Settings multi-device array (offline/legacy-login sync)
+    if (Array.isArray(settings.biometricDevices)) {
+      settings.biometricDevices.forEach(dev => {
+        if (dev && dev.id && dev.credentialId) {
+          map.set(dev.id, dev);
+        }
+      });
+    }
+
+    // 2. Cloud user subcollection overrides with freshest owner-scoped records
+    if (Array.isArray(cloudBiometricDevices)) {
+      // If cloud subcollection is authoritative for the logged-in cloud user, prefer its exact device records
+      const cloudMap = new Map<string, BiometricDeviceRecord>();
+      cloudBiometricDevices.forEach(dev => {
+        if (dev && dev.id && dev.credentialId) {
+          cloudMap.set(dev.id, dev);
+        }
+      });
+      if (cloudMap.size > 0 || (settings.linkedCloudUid && cloudUser?.uid === settings.linkedCloudUid)) {
+        // Also keep any settings devices not yet migrated if cloud is empty on first link
+        if (cloudMap.size === 0 && map.size > 0) {
+          return Array.from(map.values()).sort((a, b) => (b.registeredAt || '').localeCompare(a.registeredAt || ''));
+        }
+        return Array.from(cloudMap.values()).sort((a, b) => (b.registeredAt || '').localeCompare(a.registeredAt || ''));
+      }
+    }
+
+    // 3. Seamless backward compatibility for old single-slot biometricCredentialId
+    if (map.size === 0 && settings.biometricEnabled && settings.biometricCredentialId) {
+      const legacyMeta = detectCurrentDeviceMeta();
+      map.set('dev-legacy-primary', {
+        id: 'dev-legacy-primary',
+        accountUid: activeAccountUid,
+        credentialId: settings.biometricCredentialId,
+        label: settings.biometricDeviceName || legacyMeta.suggestedLabel || 'Perangkat Terdaftar (Migrasi)',
+        notes: 'Dimigrasikan otomatis dari pengaturan biometrik versi sebelumnya',
+        deviceType: legacyMeta.deviceType,
+        os: legacyMeta.os,
+        browser: legacyMeta.browser,
+        isActive: true,
+        rpId: typeof window !== 'undefined' ? window.location.hostname : undefined,
+        registeredAt: new Date().toISOString()
+      });
+    }
+
+    return Array.from(map.values()).sort((a, b) => (b.registeredAt || '').localeCompare(a.registeredAt || ''));
+  }, [cloudBiometricDevices, settings.biometricDevices, settings.biometricEnabled, settings.biometricCredentialId, settings.biometricDeviceName, settings.linkedCloudUid, cloudUser?.uid, activeAccountUid]);
+
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
     try {
       // Sesi login bertahan di sessionStorage & localStorage agar tetap berada di akun saat refresh
@@ -803,6 +959,357 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const [is2FAPending, setIs2FAPending] = useState<boolean>(false);
 
+  // Ensure cloud user profile exists in users/{uid} before subcollection writes (Master Gate compliance)
+  const ensureCloudUserProfile = useCallback(async (user: CloudAdminUser, overrides?: { twoFactorEnabled?: boolean; biometricEnabled?: boolean; securityPinHash?: string }) => {
+    if (!user?.uid) return;
+    const nowIso = new Date().toISOString();
+    const userDocRef = doc(db, 'users', user.uid);
+    try {
+      const existingSnap = await getDoc(userDocRef);
+      if (!existingSnap.exists()) {
+        const pinHash = overrides?.securityPinHash || settings.securityPinHash || await hashSecurityPin(settings.securityPin || '123456');
+        const profilePayload: Record<string, any> = {
+          uid: user.uid,
+          email: user.email || '',
+          displayName: user.displayName || settings.namaGuru || 'Administrator',
+          role: 'admin',
+          twoFactorEnabled: overrides?.twoFactorEnabled ?? Boolean(settings.twoFactorEnabled),
+          biometricEnabled: overrides?.biometricEnabled ?? Boolean(settings.biometricEnabled || biometricDevices.length > 0),
+          securityPinHash: pinHash,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        if (user.photoURL) {
+          profilePayload.photoURL = user.photoURL;
+        }
+        await setDoc(userDocRef, profilePayload);
+      } else {
+        const updatePayload: Record<string, any> = {
+          email: user.email || existingSnap.data().email || '',
+          displayName: user.displayName || existingSnap.data().displayName || 'Administrator',
+          updatedAt: nowIso
+        };
+        if (user.photoURL) updatePayload.photoURL = user.photoURL;
+        if (overrides?.twoFactorEnabled !== undefined) updatePayload.twoFactorEnabled = overrides.twoFactorEnabled;
+        if (overrides?.biometricEnabled !== undefined) updatePayload.biometricEnabled = overrides.biometricEnabled;
+        if (overrides?.securityPinHash) updatePayload.securityPinHash = overrides.securityPinHash;
+        await updateDoc(userDocRef, updatePayload);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
+    }
+  }, [settings.securityPinHash, settings.securityPin, settings.namaGuru, settings.twoFactorEnabled, settings.biometricEnabled, biometricDevices.length]);
+
+  const completeAdminLoginSession = useCallback((welcomeMessage: string) => {
+    setIsLoggedIn(true);
+    setIs2FAPending(false);
+    try {
+      localStorage.setItem('qr_presensi_auth', 'true');
+      sessionStorage.setItem('qr_presensi_auth', 'true');
+    } catch (e) {}
+    try {
+      const savedTab = localStorage.getItem('qr_presensi_active_tab') as TabType;
+      const validTabs: TabType[] = ['Dashboard', 'Siswa', 'Kartu QR', 'Riwayat', 'Pengumuman', 'Jadwal Mengajar', 'Jurnal Mengajar', 'Penilaian Harian', 'Pusat Cetak', 'Pengaturan'];
+      if (savedTab && validTabs.includes(savedTab)) {
+        setActiveTab(savedTab);
+      } else {
+        setActiveTab('Dashboard');
+        setActiveSubTabs(prev => ({ ...prev, Dashboard: 'ringkasan' }));
+      }
+    } catch (e) {
+      setActiveTab('Dashboard');
+    }
+    showToast(welcomeMessage, 'success');
+  }, [setActiveTab, showToast]);
+
+  const verifyAdminPin = useCallback(async (pin: string): Promise<boolean> => {
+    const activeHash = cloudSecurityPinHash || settings.securityPinHash;
+    return verifySecurityPin(pin, activeHash, settings.securityPin);
+  }, [cloudSecurityPinHash, settings.securityPinHash, settings.securityPin]);
+
+  const saveAdminSecurityPin = useCallback(async (pin: string): Promise<void> => {
+    const cleaned = pin.replace(/[^0-9]/g, '').slice(0, 6);
+    if (cleaned.length !== 6) return;
+    const pinHash = await hashSecurityPin(cleaned);
+    setCloudSecurityPinHash(pinHash);
+    setSettings(prev => {
+      const updated = { ...prev, securityPin: cleaned, securityPinHash: pinHash };
+      try {
+        localStorage.setItem('qr_presensi_settings', JSON.stringify(updated));
+      } catch (e) {}
+      safeFirestoreWrite(
+        () => setDoc(doc(db, 'settings', 'app_settings'), sanitizeForFirestore(updated), { merge: true }),
+        OperationType.WRITE,
+        'settings/app_settings'
+      );
+      return updated;
+    });
+    if (cloudUser?.uid) {
+      await ensureCloudUserProfile(cloudUser, { securityPinHash: pinHash });
+    }
+  }, [cloudUser, ensureCloudUserProfile]);
+
+  const persistBiometricDevicesList = useCallback((nextDevices: BiometricDeviceRecord[], enableFlag?: boolean) => {
+    const hasActive = nextDevices.some(d => d.isActive);
+    const shouldEnable = enableFlag !== undefined ? enableFlag : hasActive;
+    const primaryDevice = nextDevices.find(d => d.isActive) || nextDevices[0];
+    setSettings(prev => {
+      const updated: AppSettings = {
+        ...prev,
+        biometricDevices: nextDevices,
+        biometricEnabled: shouldEnable,
+        biometricCredentialId: primaryDevice ? primaryDevice.credentialId : '',
+        biometricDeviceName: primaryDevice ? primaryDevice.label : ''
+      };
+      try {
+        localStorage.setItem('qr_presensi_settings', JSON.stringify(updated));
+      } catch (e) {}
+      safeFirestoreWrite(
+        () => setDoc(doc(db, 'settings', 'app_settings'), sanitizeForFirestore(updated), { merge: true }),
+        OperationType.WRITE,
+        'settings/app_settings'
+      );
+      return updated;
+    });
+  }, []);
+
+  const linkGoogleCloudAccount = useCallback(async (): Promise<{ success: boolean; message?: string }> => {
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const fbUser = result.user;
+      const mappedUser: CloudAdminUser = {
+        uid: fbUser.uid,
+        email: fbUser.email,
+        displayName: fbUser.displayName,
+        photoURL: fbUser.photoURL,
+        emailVerified: fbUser.emailVerified
+      };
+      setCloudUser(mappedUser);
+      await ensureCloudUserProfile(mappedUser);
+
+      // Migrate any existing local/settings devices into users/{uid}/biometric_devices
+      const existingDevices = biometricDevices.filter(d => d.credentialId);
+      const migratedDevices: BiometricDeviceRecord[] = [];
+      for (const dev of existingDevices) {
+        const cleanDev: BiometricDeviceRecord = sanitizeForFirestore({
+          ...dev,
+          accountUid: fbUser.uid
+        });
+        migratedDevices.push(cleanDev);
+        await safeFirestoreWrite(
+          () => setDoc(doc(db, 'users', fbUser.uid, 'biometric_devices', cleanDev.id), cleanDev),
+          OperationType.CREATE,
+          `users/${fbUser.uid}/biometric_devices/${cleanDev.id}`
+        );
+      }
+
+      setSettings(prev => {
+        const updated: AppSettings = {
+          ...prev,
+          linkedCloudUid: fbUser.uid,
+          linkedCloudEmail: fbUser.email || '',
+          linkedCloudDisplayName: fbUser.displayName || '',
+          biometricDevices: migratedDevices.length > 0 ? migratedDevices : (prev.biometricDevices || [])
+        };
+        try {
+          localStorage.setItem('qr_presensi_settings', JSON.stringify(updated));
+        } catch (e) {}
+        safeFirestoreWrite(
+          () => setDoc(doc(db, 'settings', 'app_settings'), sanitizeForFirestore(updated), { merge: true }),
+          OperationType.WRITE,
+          'settings/app_settings'
+        );
+        return updated;
+      });
+
+      const msg = `Akun Cloud Google (${fbUser.email}) berhasil terhubung! Seluruh perangkat biometrik kini tersinkronisasi di profil cloud.`;
+      showToast(msg, 'success');
+      return { success: true, message: msg };
+    } catch (err: any) {
+      const code = err?.code || '';
+      const msg = code === 'auth/popup-closed-by-user'
+        ? 'Jendela login Google ditutup sebelum selesai.'
+        : code === 'auth/popup-blocked'
+          ? 'Popup Google diblokir oleh browser. Izinkan popup untuk situs ini lalu coba lagi.'
+          : err?.message || 'Gagal menghubungkan akun Google Cloud.';
+      showToast(msg, 'error');
+      return { success: false, message: msg };
+    }
+  }, [biometricDevices, ensureCloudUserProfile, showToast]);
+
+  const unlinkGoogleCloudAccount = useCallback(async (): Promise<void> => {
+    try {
+      await signOut(auth);
+      setCloudUser(null);
+      setCloudBiometricDevices(null);
+      showToast('Sesi akun Google Cloud diputuskan dari browser ini.', 'info');
+    } catch (err) {
+      console.warn('Sign out cloud account warning:', err);
+    }
+  }, [showToast]);
+
+  const registerNewBiometricDevice = useCallback(async (
+    label: string,
+    notes?: string
+  ): Promise<{ success: boolean; device?: BiometricDeviceRecord; error?: string }> => {
+    const cleanLabel = label.trim().slice(0, 80);
+    if (!cleanLabel) {
+      return { success: false, error: 'Nama label perangkat wajib diisi (contoh: Laptop Kantor, HP Pribadi).' };
+    }
+
+    const res = await registerBiometricDevice({
+      accountUid: activeAccountUid,
+      username: cloudUser?.email || settings.adminUsername || 'admin',
+      displayName: cloudUser?.displayName || settings.namaGuru || ('Admin ' + (settings.sekolah || 'Sekolah')),
+      label: cleanLabel,
+      notes: notes?.trim().slice(0, 200)
+    });
+
+    if (!res.success || !res.device) {
+      showToast(res.error || 'Pendaftaran biometrik gagal.', 'error');
+      return { success: false, error: res.error };
+    }
+
+    const newDevice = sanitizeForFirestore(res.device);
+    setLocalBiometricDeviceUid(newDevice.id);
+
+    // Append to existing list without overwriting any other registered device!
+    const nextDevices = [newDevice, ...biometricDevices.filter(d => d.id !== newDevice.id && d.credentialId !== newDevice.credentialId)].slice(0, 30);
+
+    // Auto-save immediately to Firestore Cloud (both users/{uid}/biometric_devices and settings)
+    if (cloudUser?.uid) {
+      await ensureCloudUserProfile(cloudUser, { biometricEnabled: true, twoFactorEnabled: true });
+      await safeFirestoreWrite(
+        () => setDoc(doc(db, 'users', cloudUser.uid, 'biometric_devices', newDevice.id), newDevice),
+        OperationType.CREATE,
+        `users/${cloudUser.uid}/biometric_devices/${newDevice.id}`
+      );
+      setCloudBiometricDevices(nextDevices);
+    }
+
+    persistBiometricDevicesList(nextDevices, true);
+    showToast(`Perangkat "${newDevice.label}" berhasil didaftarkan & disimpan otomatis ke Cloud!`, 'success');
+    return { success: true, device: newDevice };
+  }, [activeAccountUid, cloudUser, settings.adminUsername, settings.namaGuru, settings.sekolah, biometricDevices, ensureCloudUserProfile, persistBiometricDevicesList, showToast]);
+
+  const updateBiometricDevice = useCallback(async (
+    deviceId: string,
+    updates: { label?: string; notes?: string; isActive?: boolean }
+  ): Promise<boolean> => {
+    const target = biometricDevices.find(d => d.id === deviceId);
+    if (!target) return false;
+
+    const cleanLabel = updates.label !== undefined ? updates.label.trim().slice(0, 80) : target.label;
+    if (!cleanLabel) {
+      showToast('Nama label perangkat tidak boleh kosong.', 'error');
+      return false;
+    }
+
+    const cleanNotes = updates.notes !== undefined ? updates.notes.trim().slice(0, 200) : target.notes;
+    const nextActive = updates.isActive !== undefined ? updates.isActive : target.isActive;
+
+    const updatedDevice: BiometricDeviceRecord = sanitizeForFirestore({
+      ...target,
+      label: cleanLabel,
+      notes: cleanNotes || undefined,
+      isActive: nextActive
+    });
+
+    const nextDevices = biometricDevices.map(d => d.id === deviceId ? updatedDevice : d);
+
+    if (cloudUser?.uid) {
+      const patchData: Record<string, any> = {
+        label: cleanLabel,
+        isActive: nextActive
+      };
+      if (cleanNotes !== undefined) {
+        patchData.notes = cleanNotes;
+      }
+      await safeFirestoreWrite(
+        () => updateDoc(doc(db, 'users', cloudUser.uid, 'biometric_devices', deviceId), patchData),
+        OperationType.UPDATE,
+        `users/${cloudUser.uid}/biometric_devices/${deviceId}`
+      );
+      setCloudBiometricDevices(nextDevices);
+    }
+
+    persistBiometricDevicesList(nextDevices);
+
+    if (updates.isActive !== undefined && updates.label === undefined) {
+      showToast(
+        nextActive
+          ? `Akses biometrik "${cleanLabel}" diaktifkan kembali.`
+          : `Akses biometrik "${cleanLabel}" dijeda sementara.`,
+        'info'
+      );
+    } else {
+      showToast(`Label & detail perangkat "${cleanLabel}" berhasil diperbarui.`, 'success');
+    }
+    return true;
+  }, [biometricDevices, cloudUser?.uid, persistBiometricDevicesList, showToast]);
+
+  const deleteBiometricDevice = useCallback(async (
+    deviceId: string,
+    securityPinInput: string
+  ): Promise<{ success: boolean; message: string }> => {
+    const isPinValid = await verifyAdminPin(securityPinInput);
+    if (!isPinValid) {
+      const msg = 'PIN Keamanan 6-Digit tidak sesuai. Penghapusan perangkat dibatalkan.';
+      showToast(msg, 'error');
+      return { success: false, message: msg };
+    }
+
+    const target = biometricDevices.find(d => d.id === deviceId);
+    if (!target) {
+      return { success: false, message: 'Perangkat tidak ditemukan.' };
+    }
+
+    const nextDevices = biometricDevices.filter(d => d.id !== deviceId);
+
+    if (localBiometricDeviceUid === deviceId) {
+      clearLocalBiometricDeviceIdentity();
+      setLocalBiometricDeviceUid(null);
+    }
+
+    if (cloudUser?.uid) {
+      await safeFirestoreWrite(
+        () => deleteDoc(doc(db, 'users', cloudUser.uid, 'biometric_devices', deviceId)),
+        OperationType.DELETE,
+        `users/${cloudUser.uid}/biometric_devices/${deviceId}`
+      );
+      setCloudBiometricDevices(nextDevices);
+    }
+
+    persistBiometricDevicesList(nextDevices, nextDevices.some(d => d.isActive));
+    const msg = `Akses biometrik perangkat "${target.label}" telah dicabut secara permanen.`;
+    showToast(msg, 'success');
+    return { success: true, message: msg };
+  }, [verifyAdminPin, biometricDevices, localBiometricDeviceUid, cloudUser?.uid, persistBiometricDevicesList, showToast]);
+
+  const markBiometricDeviceUsed = useCallback((credentialId: string) => {
+    if (!credentialId) return;
+    const matched = biometricDevices.find(d => d.credentialId === credentialId);
+    if (!matched) return;
+
+    const nowIso = new Date().toISOString();
+    setLocalBiometricDeviceIdentity(matched.id, matched.credentialId);
+    setLocalBiometricDeviceUid(matched.id);
+
+    const nextDevices = biometricDevices.map(d =>
+      d.id === matched.id ? { ...d, lastUsedAt: nowIso } : d
+    );
+
+    if (cloudUser?.uid) {
+      safeFirestoreWrite(
+        () => updateDoc(doc(db, 'users', cloudUser.uid, 'biometric_devices', matched.id), { lastUsedAt: nowIso }),
+        OperationType.UPDATE,
+        `users/${cloudUser.uid}/biometric_devices/${matched.id}`
+      );
+      setCloudBiometricDevices(nextDevices);
+    }
+    persistBiometricDevicesList(nextDevices);
+  }, [biometricDevices, cloudUser?.uid, persistBiometricDevicesList]);
+
   const login = useCallback((u: string, p: string): boolean | { requires2FA: boolean } => {
     const validUsername = settings.adminUsername || 'admin';
     const validPassword = settings.adminPassword || 'admin123';
@@ -814,88 +1321,116 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         return { requires2FA: true };
       }
 
-      setIsLoggedIn(true);
-      setIs2FAPending(false);
-      try {
-        localStorage.setItem('qr_presensi_auth', 'true');
-        sessionStorage.setItem('qr_presensi_auth', 'true');
-      } catch (e) {}
-      // Jika sebelumnya sudah ada activeTab tersimpan (misal refresh/re-login), pertahankan; jika tidak ada, arahkan ke Dashboard
-      try {
-        const savedTab = localStorage.getItem('qr_presensi_active_tab') as TabType;
-        const validTabs: TabType[] = ['Dashboard', 'Siswa', 'Kartu QR', 'Riwayat', 'Pengumuman', 'Jadwal Mengajar', 'Jurnal Mengajar', 'Penilaian Harian', 'Pusat Cetak', 'Pengaturan'];
-        if (savedTab && validTabs.includes(savedTab)) {
-          setActiveTab(savedTab);
-        } else {
-          setActiveTab('Dashboard');
-          setActiveSubTabs(prev => ({ ...prev, Dashboard: 'ringkasan' }));
-        }
-      } catch (e) {
-        setActiveTab('Dashboard');
-      }
-      showToast('Login berhasil! Selamat datang Administrator.', 'success');
+      completeAdminLoginSession('Login berhasil! Selamat datang Administrator.');
       return true;
     } else {
       showToast('Username atau password salah!', 'error');
       return false;
     }
-  }, [settings.adminUsername, settings.adminPassword, settings.twoFactorEnabled, setActiveTab, showToast]);
+  }, [settings.adminUsername, settings.adminPassword, settings.twoFactorEnabled, completeAdminLoginSession, showToast]);
 
-  const verify2FA = useCallback((pin?: string, isBiometricSuccess?: boolean): boolean => {
+  const loginWithGoogle = useCallback(async (): Promise<{ success: boolean; requires2FA?: boolean; message?: string }> => {
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const fbUser = result.user;
+
+      // Enforce linked cloud admin email if already configured
+      if (
+        settings.linkedCloudEmail &&
+        fbUser.email &&
+        settings.linkedCloudEmail.toLowerCase() !== fbUser.email.toLowerCase()
+      ) {
+        await signOut(auth);
+        const msg = `Akun Google (${fbUser.email}) tidak sesuai dengan akun Admin Cloud yang terdaftar (${settings.linkedCloudEmail}).`;
+        showToast(msg, 'error');
+        return { success: false, message: msg };
+      }
+
+      const mappedUser: CloudAdminUser = {
+        uid: fbUser.uid,
+        email: fbUser.email,
+        displayName: fbUser.displayName,
+        photoURL: fbUser.photoURL,
+        emailVerified: fbUser.emailVerified
+      };
+      setCloudUser(mappedUser);
+      await ensureCloudUserProfile(mappedUser);
+
+      // Save linked cloud identity on first cloud sign-in
+      if (!settings.linkedCloudUid || !settings.linkedCloudEmail) {
+        setSettings(prev => {
+          const updated: AppSettings = {
+            ...prev,
+            linkedCloudUid: fbUser.uid,
+            linkedCloudEmail: fbUser.email || '',
+            linkedCloudDisplayName: fbUser.displayName || ''
+          };
+          try {
+            localStorage.setItem('qr_presensi_settings', JSON.stringify(updated));
+          } catch (e) {}
+          safeFirestoreWrite(
+            () => setDoc(doc(db, 'settings', 'app_settings'), sanitizeForFirestore(updated), { merge: true }),
+            OperationType.WRITE,
+            'settings/app_settings'
+          );
+          return updated;
+        });
+      }
+
+      if (settings.twoFactorEnabled) {
+        setIs2FAPending(true);
+        return { success: true, requires2FA: true };
+      }
+
+      completeAdminLoginSession(`Login Cloud Google berhasil! Selamat datang, ${fbUser.displayName || fbUser.email}.`);
+      return { success: true, requires2FA: false };
+    } catch (err: any) {
+      const code = err?.code || '';
+      const msg = code === 'auth/popup-closed-by-user'
+        ? 'Login Google dibatalkan.'
+        : code === 'auth/popup-blocked'
+          ? 'Popup Google diblokir browser. Harap izinkan popup untuk melanjutkan.'
+          : err?.message || 'Gagal masuk menggunakan Akun Google Cloud.';
+      showToast(msg, 'error');
+      return { success: false, message: msg };
+    }
+  }, [settings.linkedCloudEmail, settings.linkedCloudUid, settings.twoFactorEnabled, ensureCloudUserProfile, completeAdminLoginSession, showToast]);
+
+  const verify2FA = useCallback(async (
+    pin?: string,
+    isBiometricSuccess?: boolean,
+    matchedCredentialId?: string
+  ): Promise<boolean> => {
     if (!is2FAPending) return false;
 
     // Biometric success branch
     if (isBiometricSuccess) {
-      setIsLoggedIn(true);
-      setIs2FAPending(false);
-      try {
-        localStorage.setItem('qr_presensi_auth', 'true');
-        sessionStorage.setItem('qr_presensi_auth', 'true');
-      } catch (e) {}
-      try {
-        const savedTab = localStorage.getItem('qr_presensi_active_tab') as TabType;
-        const validTabs: TabType[] = ['Dashboard', 'Siswa', 'Kartu QR', 'Riwayat', 'Pengumuman', 'Jadwal Mengajar', 'Jurnal Mengajar', 'Penilaian Harian', 'Pusat Cetak', 'Pengaturan'];
-        if (savedTab && validTabs.includes(savedTab)) {
-          setActiveTab(savedTab);
-        } else {
-          setActiveTab('Dashboard');
-          setActiveSubTabs(prev => ({ ...prev, Dashboard: 'ringkasan' }));
+      if (matchedCredentialId && biometricDevices.length > 0) {
+        const matchedDev = biometricDevices.find(d => d.credentialId === matchedCredentialId);
+        if (matchedDev && !matchedDev.isActive) {
+          showToast(`Akses biometrik perangkat "${matchedDev.label}" sedang dijeda sementara. Gunakan 6-Digit PIN.`, 'error');
+          return false;
         }
-      } catch (e) {
-        setActiveTab('Dashboard');
+        if (matchedDev) {
+          markBiometricDeviceUsed(matchedCredentialId);
+        }
       }
-      showToast('Verifikasi biometrik berhasil! Selamat datang.', 'success');
+      completeAdminLoginSession('Verifikasi biometrik berhasil! Selamat datang.');
       return true;
     }
 
-    // Security PIN branch
-    const requiredPin = settings.securityPin || '123456';
-    if (pin && pin === requiredPin) {
-      setIsLoggedIn(true);
-      setIs2FAPending(false);
-      try {
-        localStorage.setItem('qr_presensi_auth', 'true');
-        sessionStorage.setItem('qr_presensi_auth', 'true');
-      } catch (e) {}
-      try {
-        const savedTab = localStorage.getItem('qr_presensi_active_tab') as TabType;
-        const validTabs: TabType[] = ['Dashboard', 'Siswa', 'Kartu QR', 'Riwayat', 'Pengumuman', 'Jadwal Mengajar', 'Jurnal Mengajar', 'Penilaian Harian', 'Pusat Cetak', 'Pengaturan'];
-        if (savedTab && validTabs.includes(savedTab)) {
-          setActiveTab(savedTab);
-        } else {
-          setActiveTab('Dashboard');
-          setActiveSubTabs(prev => ({ ...prev, Dashboard: 'ringkasan' }));
-        }
-      } catch (e) {
-        setActiveTab('Dashboard');
+    // Security PIN branch (SHA-256 hash verified with legacy fallback)
+    if (pin) {
+      const valid = await verifyAdminPin(pin);
+      if (valid) {
+        completeAdminLoginSession('Verifikasi PIN Keamanan berhasil! Selamat datang.');
+        return true;
       }
-      showToast('Verifikasi PIN Keamanan berhasil! Selamat datang.', 'success');
-      return true;
     }
 
     showToast('PIN Keamanan yang dimasukkan salah!', 'error');
     return false;
-  }, [is2FAPending, settings.securityPin, setActiveTab, showToast]);
+  }, [is2FAPending, biometricDevices, markBiometricDeviceUsed, completeAdminLoginSession, verifyAdminPin, showToast]);
 
   const cancel2FA = useCallback(() => {
     setIs2FAPending(false);
@@ -2917,10 +3452,23 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setSelectedStudentForCard,
       isLoggedIn,
       login,
+      loginWithGoogle,
       verify2FA,
       cancel2FA,
       is2FAPending,
       logout,
+      cloudUser,
+      isAuthReady,
+      activeAccountUid,
+      biometricDevices,
+      localBiometricDeviceUid,
+      linkGoogleCloudAccount,
+      unlinkGoogleCloudAccount,
+      registerNewBiometricDevice,
+      updateBiometricDevice,
+      deleteBiometricDevice,
+      verifyAdminPin,
+      saveAdminSecurityPin,
       loggedInStudent,
       isStudentLoggedIn,
       studentLogin,

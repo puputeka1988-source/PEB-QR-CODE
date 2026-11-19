@@ -136,12 +136,18 @@ export interface AppSettings {
   themeFontSize?: ThemeFontSize; // 'compact' | 'normal' | 'comfortable' | 'spacious'
   themeContrastMode?: ThemeContrastMode; // 'normal' | 'high' (Ultra-crisp text anti-blur for low-res monitors & projectors)
   themeFontWeight?: ThemeFontWeight; // 'normal' | 'medium' | 'bold'
-  // Keamanan 2 Langkah (Biometrik / Fingerprint & PIN Keamanan)
+  // Keamanan 2 Langkah (Biometrik Multi-Perangkat & PIN Keamanan)
   twoFactorEnabled?: boolean;
-  securityPin?: string; // 6-digit PIN e.g. "123456"
+  securityPin?: string; // Legacy fallback 6-digit PIN
+  securityPinHash?: string; // SHA-256 hashed 6-digit PIN
   biometricEnabled?: boolean;
-  biometricCredentialId?: string;
-  biometricDeviceName?: string;
+  biometricCredentialId?: string; // Legacy single-slot fallback
+  biometricDeviceName?: string; // Legacy single-slot fallback
+  biometricDevices?: BiometricDeviceRecord[]; // Multi-device biometric registry (UID unik per device)
+  // Akun Cloud Firebase Authentication
+  linkedCloudUid?: string;
+  linkedCloudEmail?: string;
+  linkedCloudDisplayName?: string;
   // Batas Waktu Idle / Sesi Berakhir Otomatis (Keamanan Akun)
   idleTimeoutAdminMinutes?: number; // Durasi idle Admin sebelum sesi berakhir (menit, 0 = nonaktif, default: 20)
   idleTimeoutStudentMinutes?: number; // Durasi idle Portal Siswa sebelum sesi berakhir (menit, 0 = nonaktif, default: 10)
@@ -151,6 +157,31 @@ export interface AppSettings {
   hourlyRatePerJp?: number; // Estimasi honor per JP (opsional)
   // Kokurikuler / P5 / P5P2RA Per Kelas
   classKokurikulerP5Map?: { [kelas: string]: ClassKokurikulerP5 };
+}
+
+export type BiometricDeviceType = 'mobile' | 'tablet' | 'desktop';
+
+export interface BiometricDeviceRecord {
+  id: string; // UID Biometrik unik per perangkat (berbeda tiap device)
+  accountUid: string; // UID Akun Induk (sama untuk semua device pada akun yang sama)
+  credentialId: string; // WebAuthn Base64URL Credential ID
+  label: string; // Nama label custom (misal: "Laptop Kantor", "HP Pribadi")
+  notes?: string; // Catatan singkat perangkat
+  deviceType: BiometricDeviceType;
+  os: string;
+  browser: string;
+  isActive: boolean; // true = aktif, false = dijeda sementara
+  rpId?: string; // Domain/origin tempat perangkat didaftarkan
+  registeredAt: string; // ISO timestamp
+  lastUsedAt?: string; // ISO timestamp
+}
+
+export interface CloudAdminUser {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+  emailVerified?: boolean;
 }
 
 export interface ClassKokurikulerP5 {
@@ -339,7 +370,7 @@ export type JadwalMengajarSubTab = 'jadwal-hari-ini' | 'kelola-jadwal' | 'beban-
 export type JurnalMengajarSubTab = 'daftar-jurnal' | 'isi-jurnal' | 'cetak-laporan';
 export type PenilaianHarianSubTab = 'input-nilai' | 'status-penilaian' | 'laporan-wali-kelas' | 'bobot-materi' | 'cetak-rekap';
 export type PusatCetakSubTab = 'presensi' | 'kartu-siswa' | 'perangkat-guru' | 'penilaian';
-export type PengaturanSubTab = 'profil-sekolah' | 'jam-absensi' | 'tahun-ajaran' | 'keamanan-2fa' | 'tema-tampilan' | 'backup-restore';
+export type PengaturanSubTab = 'profil-sekolah' | 'jam-absensi' | 'tahun-ajaran' | 'keamanan-2fa' | 'pengaturan-perangkat' | 'tema-tampilan' | 'backup-restore' | 'changelog';
 
 export type SubTabType = 
   | DashboardSubTab

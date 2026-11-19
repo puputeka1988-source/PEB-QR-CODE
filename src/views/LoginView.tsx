@@ -17,12 +17,24 @@ import {
   Sparkles,
   QrCode as QrIcon,
   Search,
-  Check
+  Check,
+  Cloud
 } from 'lucide-react';
 import { authenticateBiometric, isBiometricAvailable } from '../utils/biometricAuth';
 
 export const LoginView: React.FC = () => {
-  const { login, verify2FA, cancel2FA, is2FAPending, settings, students, studentLogin } = useApp();
+  const {
+    login,
+    loginWithGoogle,
+    verify2FA,
+    cancel2FA,
+    is2FAPending,
+    settings,
+    students,
+    studentLogin,
+    biometricDevices,
+    localBiometricDeviceUid
+  } = useApp();
 
   // Role portal switcher: 'student' or 'admin'
   const [authRole, setAuthRole] = useState<'student' | 'admin'>('student');
@@ -93,16 +105,27 @@ export const LoginView: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
 
-  // Step 2 states (PIN & Biometric 2FA) - Biometric Priority 1, PIN Priority 2
+  // Step 2 states (PIN & Biometric 2FA) - Multi-Device Aware
   const [pinDigits, setPinDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [pinError, setPinError] = useState('');
+  const [pinInfoNotice, setPinInfoNotice] = useState('');
   const [isVerifyingPin, setIsVerifyingPin] = useState(false);
   const [isBiometricPrompting, setIsBiometricPrompting] = useState(false);
   const [hasBiometricHardware, setHasBiometricHardware] = useState(false);
   const [biometricFailCount, setBiometricFailCount] = useState(0);
   const [biometricError, setBiometricError] = useState('');
   const [active2FAMethod, setActive2FAMethod] = useState<'biometric' | 'pin'>('biometric');
+
+  const activeBiometricDevices = biometricDevices.filter((d) => d.isActive);
+  const currentLocalDevice = biometricDevices.find((d) => d.id === localBiometricDeviceUid) || null;
+  const activeCredentialIds = activeBiometricDevices.length > 0
+    ? activeBiometricDevices.map((d) => d.credentialId)
+    : settings.biometricEnabled && settings.biometricCredentialId
+    ? [settings.biometricCredentialId]
+    : [];
+  const hasAnyActiveBiometric = activeCredentialIds.length > 0;
 
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
@@ -119,20 +142,35 @@ export const LoginView: React.FC = () => {
     };
   }, []);
 
-  // When 2FA becomes pending, prioritize Biometric if enabled
+  // When 2FA becomes pending, prioritize Biometric if current device is registered & active
   useEffect(() => {
     if (is2FAPending) {
       setPinDigits(['', '', '', '', '', '']);
       setPinError('');
+      setPinInfoNotice('');
       setBiometricError('');
       setBiometricFailCount(0);
 
-      if (settings.biometricEnabled) {
+      if (currentLocalDevice && !currentLocalDevice.isActive) {
+        setActive2FAMethod('pin');
+        setPinInfoNotice(`Akses biometrik untuk "${currentLocalDevice.label}" sedang dijeda. Gunakan 6-Digit PIN untuk masuk.`);
+        setTimeout(() => {
+          inputRefs.current[0]?.focus();
+        }, 150);
+      } else if (
+        (currentLocalDevice && currentLocalDevice.isActive) ||
+        (!localBiometricDeviceUid && settings.biometricEnabled && settings.biometricCredentialId && biometricDevices.length === 0)
+      ) {
         setActive2FAMethod('biometric');
-        // Automatically prompt biometric scan as Priority 1
         setTimeout(() => {
           triggerBiometricAuth(0);
         }, 300);
+      } else if (hasAnyActiveBiometric) {
+        setActive2FAMethod('pin');
+        setPinInfoNotice('Perangkat ini belum terdaftar biometriknya. Masuk dengan 6-Digit PIN lalu daftarkan di Pengaturan Perangkat.');
+        setTimeout(() => {
+          inputRefs.current[0]?.focus();
+        }, 150);
       } else {
         setActive2FAMethod('pin');
         setTimeout(() => {
@@ -140,7 +178,7 @@ export const LoginView: React.FC = () => {
         }, 150);
       }
     }
-  }, [is2FAPending, settings.biometricEnabled]);
+  }, [is2FAPending, currentLocalDevice?.id, currentLocalDevice?.isActive, hasAnyActiveBiometric]);
 
   // Focus PIN inputs when switching to PIN method
   useEffect(() => {
@@ -197,6 +235,20 @@ export const LoginView: React.FC = () => {
     }, 300);
   };
 
+  // Step 1 Alternative: Sign in via Google Cloud Account (Firebase Auth)
+  const handleGoogleLogin = async () => {
+    setErrorMsg('');
+    setGoogleLoading(true);
+    try {
+      const res = await loginWithGoogle();
+      if (!res.success && res.message) {
+        setErrorMsg(res.message);
+      }
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
   // Step 2: Handle 6-digit PIN manual input
   const handlePinChange = (index: number, val: string) => {
     setPinError('');
@@ -249,29 +301,34 @@ export const LoginView: React.FC = () => {
     }
   };
 
-  const submitPin = (pinValue: string) => {
+  const submitPin = async (pinValue: string) => {
     setIsVerifyingPin(true);
-    setTimeout(() => {
-      const success = verify2FA(pinValue, false);
+    try {
+      const success = await verify2FA(pinValue, false);
       if (!success) {
         setPinError('PIN Keamanan salah. Silakan masukkan PIN 6-digit yang sesuai.');
         setPinDigits(['', '', '', '', '', '']);
         inputRefs.current[0]?.focus();
       }
+    } finally {
       setIsVerifyingPin(false);
-    }, 250);
+    }
   };
 
-  // Step 2: Trigger WebAuthn Biometric verification
+  // Step 2: Trigger WebAuthn Biometric verification across all active registered devices
   const triggerBiometricAuth = async (currentFails = biometricFailCount) => {
     if (isBiometricPrompting) return;
     setIsBiometricPrompting(true);
     setBiometricError('');
 
     try {
-      const result = await authenticateBiometric(settings.biometricCredentialId);
+      const result = await authenticateBiometric(activeCredentialIds);
       if (result.success) {
-        verify2FA(undefined, true);
+        const verified = await verify2FA(undefined, true, result.matchedCredentialId);
+        if (!verified) {
+          setActive2FAMethod('pin');
+          setPinError('Perangkat biometrik ini sudah dicabut atau sedang dijeda. Silakan masuk dengan 6-Digit PIN.');
+        }
       } else {
         const nextFailCount = currentFails + 1;
         setBiometricFailCount(nextFailCount);
@@ -587,13 +644,38 @@ export const LoginView: React.FC = () => {
                 {/* Submit Button */}
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={loading || googleLoading}
                   className="w-full bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] disabled:opacity-50 text-slate-950 font-black text-sm py-3.5 rounded-2xl shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-2 transition-all cursor-pointer mt-2"
                 >
                   <Lock className="w-4 h-4 stroke-[2.5]" />
                   <span>{loading ? 'Memverifikasi Akun...' : 'Lanjutkan Masuk Guru'}</span>
                 </button>
               </form>
+
+              {/* Divider */}
+              <div className="relative flex items-center py-1">
+                <div className="flex-grow border-t border-slate-800" />
+                <span className="shrink-0 mx-3 text-[11px] font-medium text-slate-500">
+                  atau akun cloud tersinkron
+                </span>
+                <div className="flex-grow border-t border-slate-800" />
+              </div>
+
+              {/* Google Cloud Sign-In (Primary Cloud Identity for Multi-Device Biometric) */}
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={handleGoogleLogin}
+                  disabled={googleLoading || loading}
+                  className="w-full bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-white border border-slate-700 hover:border-emerald-500/40 font-semibold text-xs sm:text-sm py-3 rounded-2xl flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <Cloud className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>{googleLoading ? 'Menghubungkan Google Cloud...' : 'Masuk dengan Akun Google (Cloud)'}</span>
+                </button>
+                <p className="text-[11px] text-center text-slate-500">
+                  Sinkronisasi biometrik permanen lintas HP, Tablet & Laptop dalam satu akun.
+                </p>
+              </div>
             </>
           )}
 
@@ -612,18 +694,17 @@ export const LoginView: React.FC = () => {
               </button>
 
               {/* TAMPILAN PRIORITAS 1: SIDIK JARI / BIOMETRIK */}
-              {active2FAMethod === 'biometric' && settings.biometricEnabled ? (
+              {active2FAMethod === 'biometric' && hasAnyActiveBiometric ? (
                 <div className="space-y-6 animate-in fade-in duration-200">
                   <div className="text-center space-y-2">
-                    <div className="inline-flex items-center justify-center w-20 h-20 rounded-3xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-xl shadow-emerald-500/10 relative">
-                      <Fingerprint className="w-10 h-10 animate-pulse stroke-[2]" />
-                      <div className="absolute -top-1.5 -right-1.5 px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-black uppercase tracking-wider shadow">
-                        Prioritas 1
-                      </div>
+                    <div className="inline-flex items-center justify-center w-20 h-20 rounded-3xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-xl shadow-emerald-500/10">
+                      <Fingerprint className="w-10 h-10 stroke-[2]" />
                     </div>
                     <h2 className="text-lg font-black text-white">Sentuh Sensor Sidik Jari</h2>
                     <p className="text-xs text-slate-400 max-w-xs mx-auto">
-                      Tempelkan jari Anda pada sensor biometrik perangkat HP atau laptop untuk melanjutkan.
+                      {currentLocalDevice
+                        ? `Verifikasi biometrik untuk perangkat "${currentLocalDevice.label}" agar langsung masuk.`
+                        : 'Tempelkan jari Anda pada sensor biometrik perangkat untuk melanjutkan.'}
                     </p>
                   </div>
 
@@ -675,6 +756,14 @@ export const LoginView: React.FC = () => {
                         : 'Prioritas 2: Masukkan 6-Digit PIN Keamanan Administrator secara manual.'}
                     </p>
                   </div>
+
+                  {/* Info notice for unregistered or paused device */}
+                  {pinInfoNotice && biometricFailCount < 2 && (
+                    <div className="bg-slate-950 border border-slate-700 text-slate-300 text-xs p-3 rounded-2xl flex items-start gap-2.5">
+                      <Smartphone className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>{pinInfoNotice}</span>
+                    </div>
+                  )}
 
                   {/* Notification badge if failed 2x biometrics */}
                   {biometricFailCount >= 2 && (
@@ -738,15 +827,19 @@ export const LoginView: React.FC = () => {
                       <span>{isVerifyingPin ? 'Memverifikasi...' : 'Konfirmasi PIN & Masuk'}</span>
                     </button>
 
-                    {/* Option to retry biometric if device has biometric enabled */}
-                    {settings.biometricEnabled && (
+                    {/* Option to retry biometric if any active biometric credential exists */}
+                    {hasAnyActiveBiometric && (!currentLocalDevice || currentLocalDevice.isActive) && (
                       <button
                         type="button"
                         onClick={handleResetToBiometric}
                         className="w-full text-slate-400 hover:text-emerald-400 text-xs font-semibold py-2 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                       >
                         <Fingerprint className="w-3.5 h-3.5" />
-                        <span>Kembali ke Verifikasi Sidik Jari (Prioritas 1)</span>
+                        <span>
+                          {currentLocalDevice
+                            ? 'Kembali ke Verifikasi Sidik Jari (Prioritas 1)'
+                            : 'Coba Pindai Biometrik / Passkey'}
+                        </span>
                       </button>
                     )}
                   </div>

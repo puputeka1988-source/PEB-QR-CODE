@@ -5,7 +5,7 @@ import {
   Clock, Calendar, Menu, LogOut, Settings, User, ChevronDown, 
   BookOpen, ShieldCheck, Sun, Moon, FolderArchive, Check,
   Monitor, School, Sparkles, ArrowLeft, LayoutDashboard,
-  Wifi, WifiOff, RefreshCw, CloudUpload
+  Wifi, WifiOff, RefreshCw, CloudUpload, Smartphone
 } from 'lucide-react';
 import { CURRENT_APP_VERSION } from '../../config/changelog';
 import { getCurrentTimeInTimezone } from '../../utils/formatters';
@@ -21,7 +21,8 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu, onOpenChange
     settings, attendance, filterDate, logout, activeTab, setActiveTab, 
     previousTab, navigateBack, navigateToDashboard, setThemeMode, 
     effectiveTheme, academicYears, activeAcademicYear, setActiveAcademicYear,
-    setIsKioskMode, isOnline, offlineQueue, isQueueSyncing, setIsOfflineQueueModalOpen
+    setIsKioskMode, isOnline, offlineQueue, isQueueSyncing, setIsOfflineQueueModalOpen,
+    navigateToSubTab, biometricDevices
   } = useApp();
   const [time, setTime] = useState<string>('');
   const [profileOpen, setProfileOpen] = useState(false);
@@ -417,6 +418,29 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu, onOpenChange
 
                   {/* Navigation Options */}
                   <div className="pt-1 space-y-1">
+                    <button
+                      onClick={() => {
+                        navigateToSubTab('Pengaturan', 'pengaturan-perangkat');
+                        setProfileOpen(false);
+                      }}
+                      className="w-full text-left px-3.5 py-2.5 rounded-2xl text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-800/80 flex items-center gap-3 transition-colors cursor-pointer group"
+                    >
+                      <div className="p-1.5 rounded-xl bg-slate-800 text-slate-400 group-hover:text-emerald-400 group-hover:bg-slate-700/80 transition-colors">
+                        <Smartphone className="w-4 h-4" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-white group-hover:text-emerald-400 transition-colors truncate">
+                            Pengaturan Perangkat
+                          </p>
+                          <span className="font-mono text-[10px] tabular-nums text-emerald-400 font-semibold shrink-0">
+                            {biometricDevices.filter(d => d.isActive).length} aktif
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-500 truncate">Kelola biometrik multi-device & cabut akses</p>
+                      </div>
+                    </button>
+
                     <button
                       onClick={() => {
                         setActiveTab('Pengaturan');

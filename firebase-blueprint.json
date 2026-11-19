@@ -5,11 +5,11 @@
       "description": "Collection of student records in the school",
       "type": "object",
       "properties": {
-        "name": { "type": "string" },
-        "nisn": { "type": "string" },
-        "class": { "type": "string" },
-        "gender": { "type": "string" },
-        "parentPhone": { "type": "string" },
+        "name": { "type": "string", "maxLength": 150 },
+        "nisn": { "type": "string", "maxLength": 50 },
+        "class": { "type": "string", "maxLength": 50 },
+        "gender": { "type": "string", "maxLength": 10 },
+        "parentPhone": { "type": "string", "maxLength": 30 },
         "photoUrl": { "type": "string" }
       },
       "required": ["name", "nisn", "class"]
@@ -19,15 +19,15 @@
       "description": "Daily attendance logs for students",
       "type": "object",
       "properties": {
-        "studentId": { "type": "string" },
-        "studentName": { "type": "string" },
-        "studentNisn": { "type": "string" },
-        "class": { "type": "string" },
-        "date": { "type": "string" },
-        "time": { "type": "string" },
-        "status": { "type": "string" },
-        "method": { "type": "string" },
-        "note": { "type": "string" }
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 150 },
+        "studentNisn": { "type": "string", "maxLength": 50 },
+        "class": { "type": "string", "maxLength": 50 },
+        "date": { "type": "string", "maxLength": 10 },
+        "time": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Hadir", "Terlambat", "Sakit", "Izin", "Alpa"] },
+        "method": { "type": "string", "maxLength": 30 },
+        "note": { "type": "string", "maxLength": 500 }
       },
       "required": ["studentId", "date", "status"]
     },
@@ -36,14 +36,14 @@
       "description": "Daily teaching journals logged by teachers",
       "type": "object",
       "properties": {
-        "date": { "type": "string" },
-        "day": { "type": "string" },
-        "kelas": { "type": "string" },
-        "mapel": { "type": "string" },
-        "materi": { "type": "string" },
-        "metode": { "type": "string" },
-        "siswaTidakHadirNama": { "type": "string" },
-        "catatan": { "type": "string" },
+        "date": { "type": "string", "maxLength": 20 },
+        "day": { "type": "string", "maxLength": 20 },
+        "kelas": { "type": "string", "maxLength": 50 },
+        "mapel": { "type": "string", "maxLength": 100 },
+        "materi": { "type": "string", "maxLength": 500 },
+        "metode": { "type": "string", "maxLength": 200 },
+        "siswaTidakHadirNama": { "type": "string", "maxLength": 1000 },
+        "catatan": { "type": "string", "maxLength": 1000 },
         "timestamp": { "type": "number" }
       },
       "required": ["date", "kelas", "materi"]
@@ -53,34 +53,73 @@
       "description": "Global application configuration",
       "type": "object",
       "properties": {
-        "sekolah": { "type": "string" },
-        "npsn": { "type": "string" },
-        "alamat": { "type": "string" },
-        "jamMasuk": { "type": "string" },
-        "jamTerlambat": { "type": "string" },
-        "namaGuru": { "type": "string" },
-        "nip": { "type": "string" },
-        "mataPelajaran": { "type": "string" },
-        "kotaTandaTangan": { "type": "string" },
-        "semester": { "type": "string" },
-        "tahunAjaran": { "type": "string" },
+        "sekolah": { "type": "string", "maxLength": 200 },
+        "npsn": { "type": "string", "maxLength": 50 },
+        "alamat": { "type": "string", "maxLength": 500 },
+        "jamMasuk": { "type": "string", "maxLength": 10 },
+        "jamTerlambat": { "type": "string", "maxLength": 10 },
+        "namaGuru": { "type": "string", "maxLength": 150 },
+        "nip": { "type": "string", "maxLength": 60 },
+        "mataPelajaran": { "type": "string", "maxLength": 150 },
+        "kotaTandaTangan": { "type": "string", "maxLength": 100 },
+        "semester": { "type": "string", "maxLength": 50 },
+        "tahunAjaran": { "type": "string", "maxLength": 50 },
         "twoFactorEnabled": { "type": "boolean" },
-        "securityPin": { "type": "string" },
+        "securityPinHash": { "type": "string", "maxLength": 128 },
         "biometricEnabled": { "type": "boolean" },
-        "biometricCredentialId": { "type": "string" },
-        "biometricDeviceName": { "type": "string" }
-      }
+        "biometricDevices": { "type": "array" },
+        "linkedCloudUid": { "type": "string", "maxLength": 128 },
+        "linkedCloudEmail": { "type": "string", "maxLength": 150 }
+      },
+      "required": ["sekolah"]
+    },
+    "users": {
+      "title": "Admin Cloud User Profile",
+      "description": "Authenticated admin user security profile linked to Firebase Auth UID",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 150 },
+        "displayName": { "type": "string", "maxLength": 150 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "twoFactorEnabled": { "type": "boolean" },
+        "biometricEnabled": { "type": "boolean" },
+        "securityPinHash": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "email", "role", "createdAt", "updatedAt"]
+    },
+    "biometric_devices": {
+      "title": "Registered Biometric Device",
+      "description": "Per-device unique Biometric UID record scoped under an admin user profile",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "accountUid": { "type": "string", "maxLength": 128 },
+        "credentialId": { "type": "string", "maxLength": 512 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 200 },
+        "deviceType": { "type": "string", "enum": ["mobile", "tablet", "desktop"] },
+        "os": { "type": "string", "maxLength": 60 },
+        "browser": { "type": "string", "maxLength": 60 },
+        "isActive": { "type": "boolean" },
+        "rpId": { "type": "string", "maxLength": 255 },
+        "registeredAt": { "type": "string", "maxLength": 40 },
+        "lastUsedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "accountUid", "credentialId", "label", "deviceType", "os", "browser", "isActive", "registeredAt"]
     },
     "academic_years": {
       "title": "Academic Years",
       "description": "Academic year and semester configurations",
       "type": "object",
       "properties": {
-        "name": { "type": "string" },
-        "semester": { "type": "string" },
+        "name": { "type": "string", "maxLength": 50 },
+        "semester": { "type": "string", "maxLength": 20 },
         "isCurrent": { "type": "boolean" },
         "isArchived": { "type": "boolean" },
-        "createdAt": { "type": "string" }
+        "createdAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["name", "semester"]
     },
@@ -89,16 +128,16 @@
       "description": "Weekly teaching schedule items and workload",
       "type": "object",
       "properties": {
-        "day": { "type": "string" },
+        "day": { "type": "string", "maxLength": 20 },
         "dayIndex": { "type": "number" },
-        "jamKe": { "type": "string" },
-        "startTime": { "type": "string" },
-        "endTime": { "type": "string" },
-        "kelas": { "type": "string" },
-        "mapel": { "type": "string" },
+        "jamKe": { "type": "string", "maxLength": 30 },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "endTime": { "type": "string", "maxLength": 10 },
+        "kelas": { "type": "string", "maxLength": 50 },
+        "mapel": { "type": "string", "maxLength": 100 },
         "jp": { "type": "number" },
-        "type": { "type": "string" },
-        "description": { "type": "string" }
+        "type": { "type": "string", "maxLength": 50 },
+        "description": { "type": "string", "maxLength": 500 }
       },
       "required": ["day", "kelas", "jp"]
     },
@@ -107,13 +146,13 @@
       "description": "Daily grade records for classes and subjects",
       "type": "object",
       "properties": {
-        "kelas": { "type": "string" },
-        "semester": { "type": "string" },
-        "tahunAjaran": { "type": "string" },
-        "mapel": { "type": "string" },
+        "kelas": { "type": "string", "maxLength": 50 },
+        "semester": { "type": "string", "maxLength": 50 },
+        "tahunAjaran": { "type": "string", "maxLength": 50 },
+        "mapel": { "type": "string", "maxLength": 100 },
         "uhMeta": { "type": "object" },
         "studentGrades": { "type": "object" },
-        "updatedAt": { "type": "string" }
+        "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["kelas", "semester", "tahunAjaran"]
     },
@@ -122,25 +161,67 @@
       "description": "Direct broadcast messages and announcements targeted to all classes, specific classes, or individual students",
       "type": "object",
       "properties": {
-        "title": { "type": "string" },
-        "content": { "type": "string" },
-        "category": { "type": "string" },
-        "targetType": { "type": "string" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "content": { "type": "string", "maxLength": 5000 },
+        "category": { "type": "string", "maxLength": 50 },
+        "targetType": { "type": "string", "maxLength": 20 },
         "targetClasses": { "type": "array" },
         "targetStudentIds": { "type": "array" },
         "targetStudentNames": { "type": "array" },
-        "authorName": { "type": "string" },
-        "authorRole": { "type": "string" },
-        "date": { "type": "string" },
-        "time": { "type": "string" },
-        "createdAt": { "type": "string" },
-        "updatedAt": { "type": "string" },
+        "authorName": { "type": "string", "maxLength": 150 },
+        "authorRole": { "type": "string", "maxLength": 50 },
+        "date": { "type": "string", "maxLength": 20 },
+        "time": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 },
         "isPinned": { "type": "boolean" },
-        "priority": { "type": "string" },
+        "priority": { "type": "string", "maxLength": 20 },
         "attachmentUrl": { "type": "string" },
         "readBy": { "type": "object" }
       },
       "required": ["title", "content", "category", "targetType", "authorName", "date", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/students" },
+      "description": "Student master directory"
+    },
+    "/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/attendance" },
+      "description": "Daily student attendance records"
+    },
+    "/journals/{journalId}": {
+      "schema": { "$ref": "#/entities/journals" },
+      "description": "Teacher daily teaching journals"
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/settings" },
+      "description": "School and global app configuration"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/users" },
+      "description": "Private authenticated admin cloud security profiles"
+    },
+    "/users/{userId}/biometric_devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/biometric_devices" },
+      "description": "Per-device unique biometric credentials scoped to an admin user"
+    },
+    "/academic_years/{yearId}": {
+      "schema": { "$ref": "#/entities/academic_years" },
+      "description": "Academic year records"
+    },
+    "/teaching_schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/teaching_schedules" },
+      "description": "Weekly teaching schedules"
+    },
+    "/gradeSheets/{sheetId}": {
+      "schema": { "$ref": "#/entities/gradeSheets" },
+      "description": "Class daily grade sheets"
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/announcements" },
+      "description": "School announcements and broadcasts"
     }
   }
 }

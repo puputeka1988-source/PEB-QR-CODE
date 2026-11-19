@@ -1,10 +1,35 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Helper functions for schema and boundary validation
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
     function isValidId(id) {
-      return id is string && id.size() > 0 && id.size() <= 128;
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidStudent(data) {
@@ -26,7 +51,40 @@ service cloud.firestore {
     }
 
     function isValidSettings(data) {
-      return data.sekolah is string && data.sekolah.size() <= 200;
+      return data.sekolah is string && data.sekolah.size() <= 200 &&
+             (!('biometricDevices' in data) || (data.biometricDevices is list && data.biometricDevices.size() <= 30));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'twoFactorEnabled', 'biometricEnabled', 'securityPinHash', 'createdAt', 'updatedAt']) &&
+             data.uid is string && data.uid == userId && data.uid == request.auth.uid &&
+             data.email is string && data.email.size() <= 150 &&
+             data.role == 'admin' &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 150)) &&
+             (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000)) &&
+             (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool) &&
+             (!('biometricEnabled' in data) || data.biometricEnabled is bool) &&
+             (!('securityPinHash' in data) || (data.securityPinHash is string && data.securityPinHash.size() <= 128)) &&
+             data.createdAt is string && data.createdAt.size() <= 40 &&
+             data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidBiometricDevice(data, userId, deviceId) {
+      return data.keys().hasAll(['id', 'accountUid', 'credentialId', 'label', 'deviceType', 'os', 'browser', 'isActive', 'registeredAt']) &&
+             data.keys().hasOnly(['id', 'accountUid', 'credentialId', 'label', 'notes', 'deviceType', 'os', 'browser', 'isActive', 'rpId', 'registeredAt', 'lastUsedAt']) &&
+             data.id is string && data.id == deviceId && isValidId(data.id) &&
+             data.accountUid is string && data.accountUid == userId && data.accountUid == request.auth.uid &&
+             data.credentialId is string && data.credentialId.size() >= 8 && data.credentialId.size() <= 512 &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 80 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 200)) &&
+             data.deviceType in ['mobile', 'tablet', 'desktop'] &&
+             data.os is string && data.os.size() >= 1 && data.os.size() <= 60 &&
+             data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 60 &&
+             data.isActive is bool &&
+             (!('rpId' in data) || (data.rpId is string && data.rpId.size() <= 255)) &&
+             data.registeredAt is string && data.registeredAt.size() <= 40 &&
+             (!('lastUsedAt' in data) || (data.lastUsedAt is string && data.lastUsedAt.size() <= 40));
     }
 
     function isValidSchedule(data) {
@@ -50,6 +108,40 @@ service cloud.firestore {
       return data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
              data.content is string && data.content.size() <= 5000 &&
              data.category is string && data.category.size() <= 50;
+    }
+
+    // 0. Authenticated Admin Cloud Profiles & Multi-Device Biometric Subcollection (Zero-Trust Owner-Only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwner(userId) && isValidUserProfile(incoming(), userId);
+      allow update: if isValidId(userId) && isOwner(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().role == existing().role &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'twoFactorEnabled', 'biometricEnabled', 'securityPinHash', 'updatedAt']);
+      allow delete: if false;
+
+      match /biometric_devices/{deviceId} {
+        allow get: if isValidId(userId) && isValidId(deviceId) && isOwner(userId) &&
+                      exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if isValidId(userId) && isOwner(userId) &&
+                       resource.data.accountUid == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(deviceId) && isOwner(userId) &&
+                         isValidBiometricDevice(incoming(), userId, deviceId) &&
+                         exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId) && isValidId(deviceId) && isOwner(userId) &&
+                         isValidBiometricDevice(incoming(), userId, deviceId) &&
+                         incoming().id == existing().id &&
+                         incoming().accountUid == existing().accountUid &&
+                         incoming().credentialId == existing().credentialId &&
+                         incoming().registeredAt == existing().registeredAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['label', 'notes', 'isActive', 'lastUsedAt']) &&
+                         exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isValidId(userId) && isValidId(deviceId) && isOwner(userId) &&
+                         exists(/databases/$(database)/documents/users/$(userId));
+      }
     }
 
     // 1. Students Collection
@@ -107,11 +199,6 @@ service cloud.firestore {
       allow read: if true;
       allow create, update: if isValidId(announcementId) && isValidAnnouncement(request.resource.data);
       allow delete: if isValidId(announcementId);
-    }
-
-    // Default deny for unknown collections
-    match /{document=**} {
-      allow read, write: if false;
     }
   }
 }
