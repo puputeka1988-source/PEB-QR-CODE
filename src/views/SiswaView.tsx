@@ -11,7 +11,7 @@ import {
   RefreshCw, Upload, Download, FileUp, X, CheckCircle2, AlertCircle, FileText, 
   Printer, Eye, Save, Plus, HelpCircle, Check, Sparkles, Phone, GraduationCap,
   ChevronLeft, ChevronRight, CheckSquare, Square, MinusSquare,
-  UserCheck, UserMinus, UserX, ArrowRightLeft, ShieldAlert
+  UserCheck, UserMinus, UserX, ArrowRightLeft, ShieldAlert, CalendarPlus, CalendarDays
 } from 'lucide-react';
 import { SiswaModalForm } from './siswa/components/SiswaModalForm';
 import { SiswaDeleteModal } from './siswa/components/SiswaDeleteModal';
@@ -20,12 +20,14 @@ import { SiswaImporEkspor } from './siswa/components/SiswaImporEkspor';
 import { SiswaStatusModal } from './siswa/components/SiswaStatusModal';
 import { buildPresensiModelAFullHtml } from '../utils/presensiCetakModelA';
 import { printHtmlDocument } from '../utils/printHelper';
+import { detectClassMeetings } from '../utils/meetingDetector';
+import { cleanDateFormat } from '../utils/formatters';
 
 export const SiswaView: React.FC = () => {
   const { 
-    students, settings, addStudent, addStudentsBulk, updateStudent, updateStudentStatus,
+    students, attendance, journals, settings, addStudent, addStudentsBulk, updateStudent, updateStudentStatus,
     deleteStudent, deleteStudentsBulk, resetToSampleData, showToast,
-    getActiveSubTab, setActiveSubTab, navigateToSubTab 
+    getActiveSubTab, setActiveSubTab, navigateToSubTab, openBackfillForStudent 
   } = useApp();
 
   const activeSubTab = getActiveSubTab('Siswa') || 'daftar';
@@ -65,6 +67,13 @@ export const SiswaView: React.FC = () => {
   const [formStatus, setFormStatus] = useState<StudentStatus>('Aktif');
   const [formStatusDate, setFormStatusDate] = useState<string>('');
   const [formStatusReason, setFormStatusReason] = useState<string>('');
+  const [formEffectiveJoinDate, setFormEffectiveJoinDate] = useState<string>('');
+
+  // Modal Pintas Presensi Susulan setelah menambah siswa baru ke kelas yang sudah memiliki riwayat pertemuan
+  const [backfillPromptModal, setBackfillPromptModal] = useState<{
+    student: Student;
+    pastMeetingsCount: number;
+  } | null>(null);
 
   // Import CSV State
   const [previewData, setPreviewData] = useState<Omit<Student, 'id'>[]>([]);
@@ -105,6 +114,63 @@ export const SiswaView: React.FC = () => {
   const activeCount = useMemo(() => students.filter(s => s.status === 'Aktif' || !s.status).length, [students]);
   const mutasiCount = useMemo(() => students.filter(s => s.status === 'Mutasi').length, [students]);
   const keluarCount = useMemo(() => students.filter(s => s.status === 'Keluar').length, [students]);
+
+  // Peta jumlah pertemuan kosong per siswa aktif (untuk tombol pintas Presensi Susulan)
+  const missingMeetingsCountByStudentId = useMemo(() => {
+    const classMeetingDatesMap = new Map<string, string[]>();
+    const uniqueClasses = Array.from(new Set<string>(students.map(s => s.class).filter(Boolean)));
+    uniqueClasses.forEach(cls => {
+      const detected = detectClassMeetings(cls, attendance, journals, students);
+      classMeetingDatesMap.set(cls, detected.map(d => d.date));
+    });
+
+    const recordedDatesByStudentKey = new Map<string, Set<string>>();
+    attendance.forEach(a => {
+      const cleanDate = cleanDateFormat(a.date);
+      if (!cleanDate) return;
+      if (a.studentId) {
+        let set = recordedDatesByStudentKey.get(a.studentId);
+        if (!set) {
+          set = new Set();
+          recordedDatesByStudentKey.set(a.studentId, set);
+        }
+        set.add(cleanDate);
+      }
+      if (a.nisn) {
+        let set = recordedDatesByStudentKey.get(a.nisn);
+        if (!set) {
+          set = new Set();
+          recordedDatesByStudentKey.set(a.nisn, set);
+        }
+        set.add(cleanDate);
+      }
+    });
+
+    const result = new Map<string, number>();
+    students.forEach(s => {
+      if (s.status === 'Mutasi' || s.status === 'Keluar') {
+        result.set(s.id, 0);
+        return;
+      }
+      const clsDates = classMeetingDatesMap.get(s.class) || [];
+      if (clsDates.length === 0) {
+        result.set(s.id, 0);
+        return;
+      }
+      const joinDate = s.effectiveJoinDate ? cleanDateFormat(s.effectiveJoinDate) : '';
+      const recById = recordedDatesByStudentKey.get(s.id);
+      const recByNisn = recordedDatesByStudentKey.get(s.nisn);
+      let missing = 0;
+      for (const d of clsDates) {
+        if (joinDate && d < joinDate) continue;
+        if (!recById?.has(d) && !recByNisn?.has(d)) {
+          missing++;
+        }
+      }
+      result.set(s.id, missing);
+    });
+    return result;
+  }, [students, attendance, journals]);
 
   // Reset pagination to page 1 on filter change
   useEffect(() => {
@@ -209,6 +275,7 @@ export const SiswaView: React.FC = () => {
     setFormStatus('Aktif');
     setFormStatusDate('');
     setFormStatusReason('');
+    setFormEffectiveJoinDate('');
     setActiveSubTab('Siswa', 'tambah');
   };
 
@@ -223,6 +290,7 @@ export const SiswaView: React.FC = () => {
     setFormStatus(student.status || 'Aktif');
     setFormStatusDate(student.statusDate || '');
     setFormStatusReason(student.statusReason || '');
+    setFormEffectiveJoinDate(student.effectiveJoinDate || '');
     setModalOpen(true);
   };
 
@@ -232,6 +300,8 @@ export const SiswaView: React.FC = () => {
       showToast('Mohon lengkapi Nama, NISN, dan Kelas siswa.', 'error');
       return;
     }
+
+    const cleanEffectiveJoin = formEffectiveJoinDate.trim() ? cleanDateFormat(formEffectiveJoinDate.trim()) : undefined;
 
     if (editingStudent) {
       const trimmedNisn = formNisn.trim();
@@ -250,7 +320,8 @@ export const SiswaView: React.FC = () => {
         studentPin: formPin.trim() || undefined,
         status: formStatus,
         statusDate: formStatus === 'Aktif' ? undefined : (formStatusDate || new Date().toISOString().split('T')[0]),
-        statusReason: formStatus === 'Aktif' ? undefined : (formStatusReason.trim() || undefined)
+        statusReason: formStatus === 'Aktif' ? undefined : (formStatusReason.trim() || undefined),
+        effectiveJoinDate: cleanEffectiveJoin || ''
       });
       setModalOpen(false);
       setEditingStudent(null);
@@ -261,6 +332,7 @@ export const SiswaView: React.FC = () => {
       setFormStatus('Aktif');
       setFormStatusDate('');
       setFormStatusReason('');
+      setFormEffectiveJoinDate('');
     } else {
       // Check duplicate NISN
       if (students.some(s => s.nisn === formNisn.trim())) {
@@ -268,18 +340,33 @@ export const SiswaView: React.FC = () => {
         return;
       }
 
-      addStudent({
+      const targetClassName = formClass.trim();
+      const createdStudent = addStudent({
         name: formName.trim(),
         nisn: formNisn.trim(),
-        class: formClass.trim(),
+        class: targetClassName,
         gender: formGender,
         phone: formPhone.trim(),
         studentPin: formPin.trim() || undefined,
         status: formStatus,
         statusDate: formStatus === 'Aktif' ? undefined : (formStatusDate || new Date().toISOString().split('T')[0]),
-        statusReason: formStatus === 'Aktif' ? undefined : (formStatusReason.trim() || undefined)
+        statusReason: formStatus === 'Aktif' ? undefined : (formStatusReason.trim() || undefined),
+        effectiveJoinDate: cleanEffectiveJoin
       });
-      showToast(`Siswa "${formName.trim()}" berhasil ditambahkan!`, 'success');
+
+      // Deteksi otomatis apakah kelas tujuan sudah memiliki riwayat pertemuan sebelumnya
+      if (formStatus === 'Aktif') {
+        const existingMeetings = detectClassMeetings(targetClassName, attendance, journals, students);
+        const eligiblePastMeetings = cleanEffectiveJoin
+          ? existingMeetings.filter(m => m.date >= cleanEffectiveJoin)
+          : existingMeetings;
+        if (eligiblePastMeetings.length > 0) {
+          setBackfillPromptModal({
+            student: createdStudent,
+            pastMeetingsCount: eligiblePastMeetings.length
+          });
+        }
+      }
       
       // Reset form
       setFormName('');
@@ -289,6 +376,7 @@ export const SiswaView: React.FC = () => {
       setFormStatus('Aktif');
       setFormStatusDate('');
       setFormStatusReason('');
+      setFormEffectiveJoinDate('');
       setActiveSubTab('Siswa', 'daftar');
     }
   };
@@ -324,6 +412,7 @@ export const SiswaView: React.FC = () => {
     const genderIdx = header.findIndex(h => h.includes('gender') || h.includes('jenis kelamin') || h.includes('jk') || h.includes('sex'));
     const phoneIdx = header.findIndex(h => h.includes('telepon') || h.includes('telp') || h.includes('hp') || h.includes('wa') || h.includes('phone'));
     const statusIdx = header.findIndex(h => h.includes('status'));
+    const joinDateIdx = header.findIndex(h => h.includes('masuk') || h.includes('join') || h.includes('bergabung'));
 
     if (nisnIdx === -1 || nameIdx === -1 || classIdx === -1) {
       throw new Error('Format CSV tidak valid! Header harus memiliki kolom NISN, Nama, dan Kelas.');
@@ -356,6 +445,9 @@ export const SiswaView: React.FC = () => {
         else if (sVal.includes('keluar') || sVal.includes('do') || sVal.includes('drop')) status = 'Keluar';
       }
 
+      const rawJoinDate = joinDateIdx !== -1 ? (row[joinDateIdx] || '').trim() : '';
+      const effectiveJoinDate = rawJoinDate ? cleanDateFormat(rawJoinDate) : undefined;
+
       if (nisn && name && cls) {
         parsedStudents.push({
           nisn,
@@ -363,7 +455,8 @@ export const SiswaView: React.FC = () => {
           class: cls,
           gender,
           phone,
-          status
+          status,
+          effectiveJoinDate: effectiveJoinDate && effectiveJoinDate.length === 10 ? effectiveJoinDate : undefined
         });
       }
     }
@@ -424,7 +517,7 @@ export const SiswaView: React.FC = () => {
   };
 
   const exportStudentsCSV = () => {
-    const headers = ['ID', 'NISN', 'Nama Siswa', 'Kelas', 'Jenis Kelamin', 'Telepon', 'Status', 'Tanggal Status', 'Keterangan'];
+    const headers = ['ID', 'NISN', 'Nama Siswa', 'Kelas', 'Jenis Kelamin', 'Telepon', 'Status', 'Tanggal Status', 'Keterangan', 'Tanggal Masuk'];
     const rows = sortStudents(students).map(s => [
       s.id,
       `"${s.nisn}"`,
@@ -434,7 +527,8 @@ export const SiswaView: React.FC = () => {
       `"${s.phone || ''}"`,
       s.status || 'Aktif',
       `"${s.statusDate || ''}"`,
-      `"${s.statusReason || ''}"`
+      `"${s.statusReason || ''}"`,
+      `"${s.effectiveJoinDate || ''}"`
     ]);
 
     const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
@@ -449,7 +543,7 @@ export const SiswaView: React.FC = () => {
 
   const exportSelectedStudentsCSV = () => {
     if (selectedStudents.length === 0) return;
-    const headers = ['ID', 'NISN', 'Nama Siswa', 'Kelas', 'Jenis Kelamin', 'Telepon', 'Status', 'Tanggal Status', 'Keterangan'];
+    const headers = ['ID', 'NISN', 'Nama Siswa', 'Kelas', 'Jenis Kelamin', 'Telepon', 'Status', 'Tanggal Status', 'Keterangan', 'Tanggal Masuk'];
     const rows = sortStudents(selectedStudents).map(s => [
       s.id,
       `"${s.nisn}"`,
@@ -459,7 +553,8 @@ export const SiswaView: React.FC = () => {
       `"${s.phone || ''}"`,
       s.status || 'Aktif',
       `"${s.statusDate || ''}"`,
-      `"${s.statusReason || ''}"`
+      `"${s.statusReason || ''}"`,
+      `"${s.effectiveJoinDate || ''}"`
     ]);
 
     const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
@@ -831,6 +926,12 @@ export const SiswaView: React.FC = () => {
                                     Ket: {student.statusReason}
                                   </div>
                                 )}
+                                {student.effectiveJoinDate && (
+                                  <div className="text-[10px] text-sky-400/90 flex items-center gap-1 mt-0.5">
+                                    <CalendarDays className="w-2.5 h-2.5 shrink-0" />
+                                    <span>Masuk: {student.effectiveJoinDate}</span>
+                                  </div>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -873,6 +974,21 @@ export const SiswaView: React.FC = () => {
 
                           <td className="py-3.5 px-4">
                             <div className="flex items-center justify-center gap-1.5">
+                              {/* Pintas Presensi Susulan (jika ada pertemuan kosong) */}
+                              {sStatus === 'Aktif' && (missingMeetingsCountByStudentId.get(student.id) || 0) > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => openBackfillForStudent(student.id)}
+                                  className="relative p-1.5 rounded-lg bg-amber-500/15 text-amber-400 hover:bg-amber-500 hover:text-slate-950 border border-amber-500/30 transition-colors cursor-pointer"
+                                  title={`Isi Presensi Susulan (${missingMeetingsCountByStudentId.get(student.id)} pertemuan belum tercatat)`}
+                                >
+                                  <CalendarPlus className="w-4 h-4" />
+                                  <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-slate-950 font-mono font-black text-[9px] flex items-center justify-center leading-none">
+                                    {missingMeetingsCountByStudentId.get(student.id)}
+                                  </span>
+                                </button>
+                              )}
+
                               {/* Rekam Jejak / Detail */}
                               <button
                                 onClick={() => setDetailModalStudent(student)}
@@ -1167,12 +1283,68 @@ export const SiswaView: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {/* Tanggal Efektif Masuk (Siswa Awal Semester vs Pindahan Tengah Semester) */}
+              <div className="md:col-span-2 pt-2 border-t border-slate-800 space-y-2.5">
+                <label className="block text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                  <CalendarDays className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Tanggal Efektif Masuk Kelas (Opsional)</span>
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setFormEffectiveJoinDate('')}
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      !formEffectiveJoinDate
+                        ? 'bg-emerald-500/10 border-emerald-500/50 text-emerald-400 ring-1 ring-emerald-500/30'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">Sejak Awal Semester (Default)</div>
+                    <p className="text-[10px] text-slate-400 mt-0.5">
+                      Untuk siswa reguler atau siswa yang baru ditambahkan tapi sudah aktif sejak pertemuan pertama.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!formEffectiveJoinDate) {
+                        setFormEffectiveJoinDate(new Date().toISOString().split('T')[0]);
+                      }
+                    }}
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      Boolean(formEffectiveJoinDate)
+                        ? 'bg-sky-500/10 border-sky-500/50 text-sky-400 ring-1 ring-sky-500/30'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">Siswa Pindahan (Tengah Semester)</div>
+                    <p className="text-[10px] text-slate-400 mt-0.5">
+                      Pertemuan sebelum tanggal masuk tidak akan dihitung kosong/bolos di rekap kehadiran.
+                    </p>
+                  </button>
+                </div>
+
+                {formEffectiveJoinDate && (
+                  <div className="p-3 bg-slate-950/80 rounded-xl border border-sky-500/30 animate-in fade-in duration-150">
+                    <label className="block text-[11px] font-semibold text-sky-300 mb-1">
+                      Pilih Tanggal Mulai Bergabung:
+                    </label>
+                    <input
+                      type="date"
+                      value={formEffectiveJoinDate}
+                      onChange={(e) => setFormEffectiveJoinDate(e.target.value)}
+                      className="w-full sm:w-64 bg-slate-900 border border-slate-800 text-white font-mono text-xs rounded-lg p-2 focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="pt-3 flex items-center justify-end gap-3 border-t border-slate-800">
               <button
                 type="button"
-                onClick={() => setActiveSubTab('Data Siswa', 'daftar')}
+                onClick={() => setActiveSubTab('Siswa', 'daftar')}
                 className="px-4 py-2.5 rounded-xl bg-slate-800 text-slate-300 hover:text-white text-xs font-bold transition-colors cursor-pointer"
               >
                 Batal / Kembali
@@ -1238,7 +1410,68 @@ export const SiswaView: React.FC = () => {
         setFormStatusDate={setFormStatusDate}
         formStatusReason={formStatusReason}
         setFormStatusReason={setFormStatusReason}
+        formEffectiveJoinDate={formEffectiveJoinDate}
+        setFormEffectiveJoinDate={setFormEffectiveJoinDate}
       />
+
+      {/* ========================================================================= */}
+      {/* MODAL PINTAS: TAWARAN PRESENSI SUSULAN SETELAH TAMBAH SISWA BARU          */}
+      {/* ========================================================================= */}
+      {backfillPromptModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setBackfillPromptModal(null)}
+        >
+          <div
+            className="bg-slate-900 border border-emerald-500/30 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl animate-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3 border-b border-slate-800 pb-3">
+              <div className="p-2.5 rounded-2xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
+                <CalendarPlus className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-white">Siswa Berhasil Ditambahkan!</h3>
+                <p className="text-xs text-emerald-400 font-semibold mt-0.5">
+                  {backfillPromptModal.student.name} ({backfillPromptModal.student.class})
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-amber-500/10 border border-amber-500/25 rounded-2xl p-3.5 text-xs text-slate-200 leading-relaxed space-y-1.5">
+              <p>
+                Kelas <strong className="text-white">{backfillPromptModal.student.class}</strong> sudah memiliki{' '}
+                <strong className="text-amber-300 font-mono">{backfillPromptModal.pastMeetingsCount} pertemuan</strong> tercatat sebelumnya.
+              </p>
+              <p className="text-slate-400 text-[11px]">
+                Jika siswa ini lupa dicatat sejak awal semester, Anda bisa langsung melengkapi seluruh kehadirannya dari pertemuan pertama secara massal dalam 1 klik.
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setBackfillPromptModal(null)}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition-colors cursor-pointer"
+              >
+                Nanti Saja
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const stId = backfillPromptModal.student.id;
+                  setBackfillPromptModal(null);
+                  openBackfillForStudent(stId);
+                }}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-500/20 transition-all cursor-pointer"
+              >
+                <CalendarPlus className="w-4 h-4" />
+                <span>Isi Presensi Susulan</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ========================================================================= */}
       {/* MODAL: HAPUS SISWA (TUNGGAL ATAU MASAL)                                   */}

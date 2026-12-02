@@ -98,6 +98,14 @@ interface AppContextType {
     allowOverwrite?: boolean
   ) => { success: boolean; isDuplicate?: boolean; message: string; student?: Student; record?: AttendanceRecord };
   resetAttendanceByNisnAndDate: (nisn: string, customDate?: string) => { success: boolean; message: string };
+  backfillStudentAttendance: (
+    studentId: string,
+    entries: Array<{ date: string; status: AttendanceStatus; time?: string; note?: string }>,
+    options?: { overwriteExisting?: boolean; syncJournals?: boolean; defaultNote?: string; defaultTime?: string }
+  ) => Promise<{ success: boolean; createdCount: number; updatedCount: number; skippedCount: number; syncedJournalsCount: number; message: string }>;
+  backfillTargetStudentId: string | null;
+  setBackfillTargetStudentId: (studentId: string | null) => void;
+  openBackfillForStudent: (studentId: string) => void;
   addStudent: (newStudent: Omit<Student, 'id'>) => Student;
   addStudentsBulk: (newStudents: Omit<Student, 'id'>[]) => number;
   updateStudent: (id: string, updated: Partial<Student>) => void;
@@ -530,6 +538,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [toast, setToast] = useState<ToastNotification | null>(null);
   const [selectedStudentForCard, setSelectedStudentForCard] = useState<Student | null>(null);
   const [targetJournalClass, setTargetJournalClass] = useState<string | null>(null);
+  const [backfillTargetStudentId, setBackfillTargetStudentId] = useState<string | null>(null);
   const [autoSnapshot, setAutoSnapshot] = useState<FullBackupPayload | null>(() => getAutoSnapshot());
 
   // Offline Presence Scanner & Queue Synchronization State
@@ -596,6 +605,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const openJournalForClass = useCallback((className: string) => {
     setTargetJournalClass(className);
     navigateToSubTab('Jurnal Mengajar', 'isi-jurnal');
+  }, [navigateToSubTab]);
+
+  const openBackfillForStudent = useCallback((studentId: string) => {
+    setBackfillTargetStudentId(studentId);
+    navigateToSubTab('Riwayat', 'kelola-koreksi');
   }, [navigateToSubTab]);
 
   // Sync to LocalStorage whenever state changes
@@ -1900,7 +1914,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const cleanDate = cleanDateFormat(targetDate);
     const cleanClass = (targetKelas || '').trim().toLowerCase();
     
-    const classStudents = currentStudents.filter(s => s.class && s.class.trim().toLowerCase() === cleanClass);
+    const classStudents = currentStudents.filter(s => {
+      if (!s.class || s.class.trim().toLowerCase() !== cleanClass) return false;
+      // Kecualikan siswa pindahan yang tanggal efektif masuknya setelah tanggal pertemuan ini
+      if (s.effectiveJoinDate && cleanDate < cleanDateFormat(s.effectiveJoinDate)) return false;
+      return true;
+    });
     const totalClassCount = classStudents.length || 30;
 
     const dateLogs = currentAttendance.filter(a => {
@@ -2255,6 +2274,227 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return { success: true, message: msg };
     }
   }, [students, attendance, deleteRecordFromSheets, showToast, syncJournalAttendanceForClassAndDate]);
+
+  const backfillStudentAttendance = useCallback(async (
+    studentId: string,
+    entries: Array<{ date: string; status: AttendanceStatus; time?: string; note?: string }>,
+    options?: { overwriteExisting?: boolean; syncJournals?: boolean; defaultNote?: string; defaultTime?: string }
+  ): Promise<{ success: boolean; createdCount: number; updatedCount: number; skippedCount: number; syncedJournalsCount: number; message: string }> => {
+    const student = students.find(s => s.id === studentId || s.nisn === studentId);
+    if (!student) {
+      const msg = 'Data siswa tidak ditemukan.';
+      showToast(msg, 'error');
+      return { success: false, createdCount: 0, updatedCount: 0, skippedCount: 0, syncedJournalsCount: 0, message: msg };
+    }
+
+    if (!entries || entries.length === 0) {
+      const msg = 'Pilih minimal 1 tanggal pertemuan untuk disimpan.';
+      showToast(msg, 'warning');
+      return { success: false, createdCount: 0, updatedCount: 0, skippedCount: 0, syncedJournalsCount: 0, message: msg };
+    }
+
+    const overwriteExisting = Boolean(options?.overwriteExisting);
+    const shouldSyncJournals = options?.syncJournals !== false;
+    const defaultNote = (options?.defaultNote || 'Presensi susulan oleh Admin').trim().slice(0, 500);
+
+    // Normalisasi jam masuk default (HH:mm:ss) dari Pengaturan agar tidak memicu status terlambat palsu
+    const normalizeTime = (rawTime?: string): string => {
+      const fallback = (settings.jamMasuk || '07:00').replace('.', ':');
+      const source = (rawTime && rawTime.trim() ? rawTime.trim() : fallback).replace('.', ':');
+      const parts = source.split(':');
+      const h = (parts[0] || '07').padStart(2, '0');
+      const m = (parts[1] || '00').padStart(2, '0');
+      const s = parts[2] ? parts[2].padStart(2, '0') : '00';
+      return `${h}:${m}:${s}`;
+    };
+
+    const resolvedDefaultTime = normalizeTime(options?.defaultTime);
+    const isCurrentlyOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    const nowIso = new Date().toISOString();
+    const safeNisnKey = (student.nisn || student.id || 'siswa').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100);
+
+    // Peta indeks cepat presensi eksisting milik siswa ini berdasarkan tanggal
+    const existingByDate = new Map<string, AttendanceRecord>();
+    attendance.forEach(a => {
+      if ((a.studentId === student.id || (a.nisn && a.nisn === student.nisn)) && a.date) {
+        existingByDate.set(cleanDateFormat(a.date), a);
+      }
+    });
+
+    const recordsToWrite: AttendanceRecord[] = [];
+    const seenDates = new Set<string>();
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+
+    for (const entry of entries) {
+      const cleanDate = cleanDateFormat(entry.date);
+      if (!cleanDate || cleanDate.length !== 10 || seenDates.has(cleanDate)) {
+        skippedCount++;
+        continue;
+      }
+      seenDates.add(cleanDate);
+
+      const existing = existingByDate.get(cleanDate);
+      if (existing && !overwriteExisting) {
+        skippedCount++;
+        continue;
+      }
+
+      const deterministicId = `${safeNisnKey}-${cleanDate}`.slice(0, 128);
+      const recordTime = normalizeTime(entry.time || resolvedDefaultTime);
+      const recordNote = (entry.note !== undefined ? entry.note : defaultNote).trim().slice(0, 500) || defaultNote;
+
+      const record: AttendanceRecord = {
+        id: deterministicId,
+        studentId: student.id,
+        studentName: student.name,
+        nisn: student.nisn,
+        class: student.class,
+        date: cleanDate,
+        time: recordTime,
+        status: entry.status,
+        method: 'Manual',
+        note: recordNote,
+        isOfflineQueued: !isCurrentlyOnline,
+        syncedAt: isCurrentlyOnline ? nowIso : undefined
+      };
+
+      recordsToWrite.push(record);
+      if (existing) {
+        updatedCount++;
+      } else {
+        createdCount++;
+      }
+    }
+
+    if (recordsToWrite.length === 0) {
+      const msg = skippedCount > 0
+        ? `Semua ${skippedCount} tanggal terpilih sudah tercatat sebelumnya (tidak ada data baru yang ditulis).`
+        : 'Tidak ada data presensi valid untuk disimpan.';
+      showToast(msg, 'info');
+      return { success: false, createdCount: 0, updatedCount: 0, skippedCount, syncedJournalsCount: 0, message: msg };
+    }
+
+    // Gabungkan dengan state attendance secara deterministik tanpa duplikasi
+    const writeByDate = new Map<string, AttendanceRecord>();
+    recordsToWrite.forEach(r => writeByDate.set(r.date, r));
+
+    const filteredOld = attendance.filter(a => {
+      const isSameStudent = a.studentId === student.id || (a.nisn && a.nisn === student.nisn);
+      if (isSameStudent && writeByDate.has(cleanDateFormat(a.date))) {
+        return false;
+      }
+      return true;
+    });
+
+    const nextAttendance = [...recordsToWrite, ...filteredOld].sort((a, b) => {
+      const dCmp = (b.date || '').localeCompare(a.date || '');
+      if (dCmp !== 0) return dCmp;
+      return (b.time || '').localeCompare(a.time || '');
+    });
+
+    setAttendance(nextAttendance);
+    try {
+      localStorage.setItem('qr_presensi_attendance', JSON.stringify(nextAttendance));
+    } catch (e) {
+      console.warn('LocalStorage save error for backfill attendance:', e);
+    }
+
+    // Persistensi ke Firestore (chunked batch) atau Antrean Offline
+    if (!isCurrentlyOnline) {
+      const newQueueItems: OfflineQueueItem[] = recordsToWrite.map((rec, idx) => ({
+        id: `queue-${rec.id}-${Date.now()}-${idx}`,
+        record: rec,
+        queuedAt: nowIso,
+        retryCount: 0,
+        status: 'pending',
+        source: 'Manual'
+      }));
+      const writtenIds = new Set(recordsToWrite.map(r => r.id));
+      setOfflineQueue(prev => [...newQueueItems, ...prev.filter(q => !writtenIds.has(q.record.id))]);
+    } else {
+      await executeChunkedBatch(
+        recordsToWrite,
+        (batch, rec) => {
+          batch.set(doc(db, 'attendance', rec.id), sanitizeForFirestore(rec));
+        },
+        30,
+        'attendance'
+      );
+
+      // Sinkronkan ke Google Sheets jika URL aktif (dijalankan di latar belakang secara ringan)
+      if (settings.spreadsheetUrl) {
+        recordsToWrite.forEach(rec => {
+          syncRecordToSheets(rec);
+        });
+      }
+    }
+
+    // Sinkronisasi Jurnal Mengajar kelas untuk seluruh tanggal yang terdampak
+    let syncedJournalsCount = 0;
+    if (shouldSyncJournals && journals.length > 0) {
+      const affectedDates = new Set(recordsToWrite.map(r => r.date));
+      const cleanStudentClass = (student.class || '').trim().toLowerCase();
+      const journalsToUpdate: Array<{ id: string; data: { siswaTidakHadirNama: string; siswaTidakHadirKet: string; siswaTidakHadirJml: number; totalSiswa: number } }> = [];
+
+      const nextJournals = journals.map(j => {
+        const jDate = cleanDateFormat(j.date);
+        if (affectedDates.has(jDate) && (j.kelas || '').trim().toLowerCase() === cleanStudentClass) {
+          const absenceData = computeAbsenceForClassAndDate(jDate, j.kelas, nextAttendance, students);
+          if (
+            absenceData && (
+              j.siswaTidakHadirNama !== absenceData.siswaTidakHadirNama ||
+              j.siswaTidakHadirKet !== absenceData.siswaTidakHadirKet ||
+              j.siswaTidakHadirJml !== absenceData.siswaTidakHadirJml ||
+              j.totalSiswa !== absenceData.totalSiswa
+            )
+          ) {
+            syncedJournalsCount++;
+            journalsToUpdate.push({ id: j.id, data: absenceData });
+            return { ...j, ...absenceData };
+          }
+        }
+        return j;
+      });
+
+      if (journalsToUpdate.length > 0) {
+        setJournals(nextJournals);
+        try {
+          localStorage.setItem('qr_presensi_journals', JSON.stringify(nextJournals));
+        } catch (e) {}
+
+        if (isCurrentlyOnline) {
+          await executeChunkedBatch(
+            journalsToUpdate,
+            (batch, item) => {
+              batch.update(doc(db, 'journals', item.id), sanitizeForFirestore(item.data));
+            },
+            30,
+            'journals'
+          );
+        }
+      }
+    }
+
+    const parts: string[] = [];
+    if (createdCount > 0) parts.push(`${createdCount} baru`);
+    if (updatedCount > 0) parts.push(`${updatedCount} diperbarui`);
+    if (skippedCount > 0) parts.push(`${skippedCount} dilewati`);
+    const journalNote = syncedJournalsCount > 0 ? ` & ${syncedJournalsCount} jurnal kelas disinkronkan` : '';
+    const offlinePrefix = !isCurrentlyOnline ? '[Mode Offline] ' : '';
+    const msg = `${offlinePrefix}Presensi susulan ${student.name} berhasil disimpan (${parts.join(', ')})${journalNote}.`;
+    showToast(msg, 'success');
+
+    return {
+      success: true,
+      createdCount,
+      updatedCount,
+      skippedCount,
+      syncedJournalsCount,
+      message: msg
+    };
+  }, [students, attendance, journals, settings.jamMasuk, settings.spreadsheetUrl, showToast, syncRecordToSheets, computeAbsenceForClassAndDate]);
 
   const addStudent = useCallback((newStudent: Omit<Student, 'id'>): Student => {
     const student: Student = {
@@ -3391,6 +3631,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       showToast,
       markAttendanceByNisn,
       resetAttendanceByNisnAndDate,
+      backfillStudentAttendance,
+      backfillTargetStudentId,
+      setBackfillTargetStudentId,
+      openBackfillForStudent,
       addStudent,
       addStudentsBulk,
       updateStudent,

@@ -8,14 +8,18 @@ import {
   AlertCircle, Pencil, X, Save, ShieldCheck, Printer, Layers, CalendarDays, 
   RefreshCw, FolderArchive, Search, UserCheck, AlertTriangle, ArrowRight,
   TrendingUp, BarChart3, PieChart, Sparkles, Check, CheckSquare,
-  ChevronLeft, ChevronRight, Info, WifiOff, ChevronDown, ChevronUp, LayoutGrid, Table
+  ChevronLeft, ChevronRight, Info, WifiOff, ChevronDown, ChevronUp, LayoutGrid, Table,
+  CalendarPlus, RotateCcw, PlusCircle
 } from 'lucide-react';
-import { cleanDateFormat, cleanTimeFormat, generateOfficialKopHtml, getCurrentDateInTimezone, getCurrentTimeInTimezone } from '../utils/formatters';
+import { cleanDateFormat, cleanTimeFormat, generateOfficialKopHtml, getCurrentDateInTimezone, getCurrentTimeInTimezone, formatIndonesianDayAndDate } from '../utils/formatters';
 import { printHtmlDocument } from '../utils/printHelper';
+import { BackfillAttendancePanel } from './riwayat/components/BackfillAttendancePanel';
+import { normalizeDefaultJamMasuk } from '../utils/meetingDetector';
 
 export const RiwayatView: React.FC = () => {
   const { 
     attendance, students, journals, updateAttendanceStatus, editAttendanceRecord, 
+    markAttendanceByNisn, resetAttendanceByNisnAndDate, openBackfillForStudent,
     deleteAttendance, clearAttendanceForClassAndDate, settings, pullDataFromSheets, isPullingFromSheets,
     academicYears, activeAcademicYear, getActiveSubTab, setActiveSubTab, showToast
   } = useApp();
@@ -70,6 +74,65 @@ export const RiwayatView: React.FC = () => {
   const [editMethod, setEditMethod] = useState<'QR Code' | 'Manual'>('QR Code');
   const [editNote, setEditNote] = useState<string>('');
 
+  // Quick Cell Attendance Popover/Modal State (Klik langsung pada sel matriks Rekapitulasi)
+  const [quickCellTarget, setQuickCellTarget] = useState<{
+    studentId: string;
+    studentName: string;
+    nisn: string;
+    className: string;
+    date: string;
+    meetingNumber: number;
+    existingRecord?: AttendanceRecord;
+    isBeforeJoinDate?: boolean;
+    effectiveJoinDate?: string;
+  } | null>(null);
+  const [quickCellTime, setQuickCellTime] = useState<string>(() => normalizeDefaultJamMasuk(settings?.jamMasuk));
+  const [quickCellNote, setQuickCellNote] = useState<string>('');
+
+  const openQuickCellModal = (params: {
+    studentId: string;
+    studentName: string;
+    nisn: string;
+    className: string;
+    date: string;
+    meetingNumber: number;
+    existingRecord?: AttendanceRecord;
+    isBeforeJoinDate?: boolean;
+    effectiveJoinDate?: string;
+  }) => {
+    setQuickCellTarget(params);
+    setQuickCellTime(
+      params.existingRecord?.time
+        ? cleanTimeFormat(params.existingRecord.time)
+        : normalizeDefaultJamMasuk(settings?.jamMasuk)
+    );
+    setQuickCellNote(
+      params.existingRecord?.note || 'Presensi susulan via Matriks'
+    );
+  };
+
+  const handleQuickCellSelectStatus = (status: AttendanceStatus) => {
+    if (!quickCellTarget) return;
+    const targetNisnOrId = quickCellTarget.nisn || quickCellTarget.studentId;
+    markAttendanceByNisn(
+      targetNisnOrId,
+      'Manual',
+      status,
+      quickCellNote.trim() || 'Presensi susulan via Matriks',
+      quickCellTime || normalizeDefaultJamMasuk(settings?.jamMasuk),
+      quickCellTarget.date,
+      true
+    );
+    setQuickCellTarget(null);
+  };
+
+  const handleQuickCellReset = () => {
+    if (!quickCellTarget) return;
+    const targetNisnOrId = quickCellTarget.nisn || quickCellTarget.studentId;
+    resetAttendanceByNisnAndDate(targetNisnOrId, quickCellTarget.date);
+    setQuickCellTarget(null);
+  };
+
   const classes = ['SEMUA', ...Array.from(new Set(students.map(s => s.class))).sort()];
 
   const openEditModal = (log: AttendanceRecord) => {
@@ -96,6 +159,21 @@ export const RiwayatView: React.FC = () => {
     setEditingLog(null);
   };
 
+  // Deteksi status eksisting untuk Formulir Koreksi Cepat (Upsert mode)
+  const quickCorrectionExistingLog = useMemo(() => {
+    if (!quickStudentId || !quickDate) return null;
+    const selectedSt = students.find(s => s.id === quickStudentId);
+    if (!selectedSt) return null;
+    const cleanTarget = cleanDateFormat(quickDate);
+    return (
+      attendance.find(
+        a =>
+          (a.studentId === selectedSt.id || (a.nisn && a.nisn === selectedSt.nisn)) &&
+          cleanDateFormat(a.date) === cleanTarget
+      ) || null
+    );
+  }, [quickStudentId, quickDate, students, attendance]);
+
   const handleQuickCorrectionSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickStudentId) {
@@ -106,18 +184,31 @@ export const RiwayatView: React.FC = () => {
     const selectedSt = students.find(s => s.id === quickStudentId);
     if (!selectedSt) return;
 
-    // Check if record exists for this date and student
-    const existingLog = attendance.find(a => a.nisn === selectedSt.nisn && a.date === quickDate);
+    const cleanTarget = cleanDateFormat(quickDate);
+    const existingLog = attendance.find(
+      a =>
+        (a.studentId === selectedSt.id || (a.nisn && a.nisn === selectedSt.nisn)) &&
+        cleanDateFormat(a.date) === cleanTarget
+    );
+
     if (existingLog) {
       editAttendanceRecord(existingLog.id, {
         status: quickStatus,
-        time: quickTime,
+        time: quickTime || normalizeDefaultJamMasuk(settings?.jamMasuk),
         method: 'Manual',
         note: quickNote.trim() || 'Koreksi Riwayat Presensi'
       });
-      showToast(`Presensi ${selectedSt.name} tanggal ${quickDate} berhasil diperbarui menjadi ${quickStatus}.`, 'success');
     } else {
-      showToast(`Data presensi untuk ${selectedSt.name} tanggal ${quickDate} tidak ditemukan di log. Gunakan Presensi Manual di Dashboard untuk membuat baru.`, 'info');
+      // Mode Upsert: Langsung buat catatan presensi baru jika belum ada
+      markAttendanceByNisn(
+        selectedSt.nisn || selectedSt.id,
+        'Manual',
+        quickStatus,
+        quickNote.trim() || 'Presensi susulan (Koreksi Cepat)',
+        quickTime || normalizeDefaultJamMasuk(settings?.jamMasuk),
+        cleanTarget,
+        true
+      );
     }
 
     setQuickNote('');
@@ -372,6 +463,20 @@ export const RiwayatView: React.FC = () => {
       const countA = counts.A;
       const totalHadirFisik = countH + countT;
       const totalRecorded = countH + countT + countI + countS + countA;
+
+      // Hitung pertemuan relevan kelas (memperhatikan effectiveJoinDate untuk siswa pindahan)
+      const joinDate = st.effectiveJoinDate ? cleanDateFormat(st.effectiveJoinDate) : '';
+      let missingEligibleCount = 0;
+      let eligibleMeetingDatesCount = 0;
+      meetingDates.forEach(date => {
+        if (joinDate && date < joinDate) return;
+        eligibleMeetingDatesCount++;
+        const rec = studentAttendanceByDateMap.get(`${st.id}_${date}`) || studentAttendanceByDateMap.get(`${st.nisn}_${date}`);
+        if (!rec) {
+          missingEligibleCount++;
+        }
+      });
+
       const rate = totalRecorded > 0 ? Math.round((totalHadirFisik / totalRecorded) * 100) : 0;
       return {
         ...st,
@@ -382,6 +487,8 @@ export const RiwayatView: React.FC = () => {
         countA,
         totalHadirFisik,
         totalRecorded,
+        eligibleMeetingDatesCount,
+        missingEligibleCount,
         rate
       };
     });
@@ -390,7 +497,7 @@ export const RiwayatView: React.FC = () => {
       if (a.class !== b.class) return (a.class || '').localeCompare(b.class || '', 'id', { numeric: true });
       return (a.name || '').localeCompare(b.name || '', 'id');
     });
-  }, [students, filteredAttendance, filterClass, studentsMap, attendanceCountMap]);
+  }, [students, filteredAttendance, filterClass, studentsMap, attendanceCountMap, meetingDates, studentAttendanceByDateMap]);
 
   // Search filter for Rekapitulasi Siswa
   const filteredStudentRecapStats = useMemo(() => {
@@ -1550,6 +1657,17 @@ export const RiwayatView: React.FC = () => {
                                 </span>
                                 <span>•</span>
                                 <span className="font-medium text-slate-300">{st.class}</span>
+                                {st.missingEligibleCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openBackfillForStudent(st.id)}
+                                    className="px-1.5 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                    title={`Isi ${st.missingEligibleCount} presensi susulan untuk ${st.name}`}
+                                  >
+                                    <CalendarPlus className="w-3 h-3" />
+                                    <span>Susulan ({st.missingEligibleCount})</span>
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -1651,14 +1769,17 @@ export const RiwayatView: React.FC = () => {
                               </span>
                             </button>
 
-                            {/* Collapsed Horizontal Quick Swipe Badges */}
+                            {/* Collapsed Horizontal Quick Swipe Badges (Klik langsung untuk isi/ubah) */}
                             {!isExpanded && (
                               <div className="flex items-center gap-1.5 overflow-x-auto py-2 no-scrollbar">
                                 {meetingDates.map((date, mIdx) => {
                                   const rec = studentAttendanceByDateMap.get(`${st.id}_${date}`) || studentAttendanceByDateMap.get(`${st.nisn}_${date}`);
                                   const status = rec?.status;
-                                  let chipClass = 'bg-slate-800 text-slate-500 border-slate-700';
-                                  let label = '-';
+                                  const isBeforeJoin = Boolean(!rec && st.effectiveJoinDate && date < cleanDateFormat(st.effectiveJoinDate));
+                                  let chipClass = isBeforeJoin
+                                    ? 'bg-slate-900/60 text-slate-600 border-slate-800/70'
+                                    : 'bg-slate-800 text-slate-400 border-slate-700 hover:border-emerald-500/50 hover:text-emerald-300';
+                                  let label = isBeforeJoin ? '·' : '-';
                                   if (status === 'Hadir') { chipClass = 'bg-emerald-950 text-emerald-400 border-emerald-800/60'; label = 'H'; }
                                   else if (status === 'Terlambat') { chipClass = 'bg-amber-950 text-amber-400 border-amber-800/60'; label = 'T'; }
                                   else if (status === 'Sakit') { chipClass = 'bg-purple-950 text-purple-400 border-purple-800/60'; label = 'S'; }
@@ -1666,14 +1787,32 @@ export const RiwayatView: React.FC = () => {
                                   else if (status === 'Alpa') { chipClass = 'bg-rose-950 text-rose-400 border-rose-800/60'; label = 'A'; }
 
                                   return (
-                                    <div
+                                    <button
+                                      type="button"
                                       key={date}
-                                      className={`px-2 py-0.5 rounded-lg border text-[10px] font-mono font-bold shrink-0 flex items-center gap-1 ${chipClass}`}
-                                      title={`P${mIdx + 1} (${date}): ${status || 'Tidak ada catatan'}`}
+                                      onClick={() =>
+                                        openQuickCellModal({
+                                          studentId: st.id,
+                                          studentName: st.name,
+                                          nisn: st.nisn,
+                                          className: st.class,
+                                          date,
+                                          meetingNumber: mIdx + 1,
+                                          existingRecord: rec,
+                                          isBeforeJoinDate: isBeforeJoin,
+                                          effectiveJoinDate: st.effectiveJoinDate
+                                        })
+                                      }
+                                      className={`px-2 py-0.5 rounded-lg border text-[10px] font-mono font-bold shrink-0 flex items-center gap-1 cursor-pointer transition-all ${chipClass}`}
+                                      title={
+                                        isBeforeJoin
+                                          ? `P${mIdx + 1} (${date}): Sebelum tanggal masuk (${st.effectiveJoinDate}) — klik jika ingin mengisi`
+                                          : `P${mIdx + 1} (${date}): ${status || 'Belum tercatat — klik untuk mengisi'}`
+                                      }
                                     >
                                       <span className="opacity-70 text-[9px]">P{mIdx + 1}:</span>
                                       <span>{label}</span>
-                                    </div>
+                                    </button>
                                   );
                                 })}
                               </div>
@@ -1687,13 +1826,28 @@ export const RiwayatView: React.FC = () => {
                                   const status = rec?.status;
                                   const time = rec?.time;
                                   const note = rec?.note;
+                                  const isBeforeJoin = Boolean(!rec && st.effectiveJoinDate && date < cleanDateFormat(st.effectiveJoinDate));
                                   const dateParts = date.split('-');
                                   const formattedDate = dateParts.length === 3 ? `${dateParts[2]}/${dateParts[1]}` : date;
 
                                   return (
-                                    <div 
-                                      key={date} 
-                                      className="flex items-center justify-between p-2 rounded-xl bg-slate-900 border border-slate-800"
+                                    <button
+                                      type="button"
+                                      key={date}
+                                      onClick={() =>
+                                        openQuickCellModal({
+                                          studentId: st.id,
+                                          studentName: st.name,
+                                          nisn: st.nisn,
+                                          className: st.class,
+                                          date,
+                                          meetingNumber: mIdx + 1,
+                                          existingRecord: rec,
+                                          isBeforeJoinDate: isBeforeJoin,
+                                          effectiveJoinDate: st.effectiveJoinDate
+                                        })
+                                      }
+                                      className="flex items-center justify-between p-2 rounded-xl bg-slate-900 hover:bg-slate-800/90 border border-slate-800 hover:border-emerald-500/40 text-left cursor-pointer transition-colors"
                                     >
                                       <div className="min-w-0 pr-1">
                                         <div className="font-bold text-slate-200 flex items-center gap-1 text-[11px]">
@@ -1724,11 +1878,13 @@ export const RiwayatView: React.FC = () => {
                                           <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-sky-950 text-sky-400 border border-sky-800/60">Izin</span>
                                         ) : status === 'Alpa' ? (
                                           <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-rose-950 text-rose-400 border border-rose-800/60">Alpa</span>
+                                        ) : isBeforeJoin ? (
+                                          <span className="px-2 py-0.5 rounded-lg text-[9.5px] font-semibold bg-slate-900 text-slate-600 border border-slate-800">Pindah</span>
                                         ) : (
-                                          <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-800 text-slate-500 border border-slate-700">-</span>
+                                          <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-slate-800 text-slate-400 border border-slate-700">+ Isi</span>
                                         )}
                                       </div>
-                                    </div>
+                                    </button>
                                   );
                                 })}
                               </div>
@@ -1792,8 +1948,20 @@ export const RiwayatView: React.FC = () => {
                               <td className="py-2.5 px-2.5 font-mono text-slate-400 text-[11px] sticky left-10 z-10 bg-slate-900 border-r border-slate-800">
                                 {st.nisn || '-'}
                               </td>
-                              <td className="py-2.5 px-3 font-bold text-white text-xs sticky left-34 z-10 bg-slate-900 border-r border-slate-800 shadow-sm truncate max-w-[190px]">
-                                {st.name}
+                              <td className="py-2.5 px-3 font-bold text-white text-xs sticky left-34 z-10 bg-slate-900 border-r border-slate-800 shadow-sm max-w-[220px]">
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span className="truncate">{st.name}</span>
+                                  {st.missingEligibleCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openBackfillForStudent(st.id)}
+                                      className="shrink-0 px-1.5 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/30 text-[9.5px] font-bold transition-colors cursor-pointer"
+                                      title={`Ada ${st.missingEligibleCount} pertemuan belum tercatat — klik untuk Presensi Susulan massal`}
+                                    >
+                                      +{st.missingEligibleCount}
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                               <td className="py-2.5 px-2 text-center border-r border-slate-800">
                                 <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
@@ -1808,42 +1976,65 @@ export const RiwayatView: React.FC = () => {
                                 {st.class}
                               </td>
 
-                              {/* Meeting Cells */}
-                              {meetingDates.map(date => {
+                              {/* Meeting Cells (Interaktif — Klik langsung untuk isi/ubah status) */}
+                              {meetingDates.map((date, mIdx) => {
                                 const rec = studentAttendanceByDateMap.get(`${st.id}_${date}`) || studentAttendanceByDateMap.get(`${st.nisn}_${date}`);
                                 const status = rec?.status;
                                 const time = rec?.time;
                                 const note = rec?.note;
+                                const isBeforeJoin = Boolean(!rec && st.effectiveJoinDate && date < cleanDateFormat(st.effectiveJoinDate));
 
-                                let badgeContent = '-';
-                                let badgeClass = 'text-slate-600 font-normal';
+                                let badgeContent = isBeforeJoin ? '·' : '-';
+                                let badgeClass = isBeforeJoin
+                                  ? 'text-slate-700 font-normal hover:bg-slate-800/80 hover:text-slate-400'
+                                  : 'text-slate-500 font-normal border border-dashed border-slate-800 hover:border-emerald-500/60 hover:bg-emerald-500/15 hover:text-emerald-300';
 
                                 if (status === 'Hadir') {
                                   badgeContent = 'H';
-                                  badgeClass = 'bg-emerald-950/80 text-emerald-400 border border-emerald-800/60 font-bold';
+                                  badgeClass = 'bg-emerald-950/80 text-emerald-400 border border-emerald-800/60 font-bold hover:ring-2 hover:ring-emerald-400/50';
                                 } else if (status === 'Terlambat') {
                                   badgeContent = 'T';
-                                  badgeClass = 'bg-amber-950/80 text-amber-400 border border-amber-800/60 font-bold';
+                                  badgeClass = 'bg-amber-950/80 text-amber-400 border border-amber-800/60 font-bold hover:ring-2 hover:ring-amber-400/50';
                                 } else if (status === 'Sakit') {
                                   badgeContent = 'S';
-                                  badgeClass = 'bg-purple-950/80 text-purple-400 border border-purple-800/60 font-bold';
+                                  badgeClass = 'bg-purple-950/80 text-purple-400 border border-purple-800/60 font-bold hover:ring-2 hover:ring-purple-400/50';
                                 } else if (status === 'Izin') {
                                   badgeContent = 'I';
-                                  badgeClass = 'bg-sky-950/80 text-sky-400 border border-sky-800/60 font-bold';
+                                  badgeClass = 'bg-sky-950/80 text-sky-400 border border-sky-800/60 font-bold hover:ring-2 hover:ring-sky-400/50';
                                 } else if (status === 'Alpa') {
                                   badgeContent = 'A';
-                                  badgeClass = 'bg-rose-950/80 text-rose-400 border border-rose-800/60 font-bold';
+                                  badgeClass = 'bg-rose-950/80 text-rose-400 border border-rose-800/60 font-bold hover:ring-2 hover:ring-rose-400/50';
                                 }
 
                                 return (
                                   <td 
                                     key={date} 
                                     className="py-2 px-1 text-center border-r border-slate-800/50"
-                                    title={`${date}: ${status || 'Tidak ada catatan'}${time ? ` (${time})` : ''}${note ? ` - ${note}` : ''}`}
+                                    title={
+                                      isBeforeJoin
+                                        ? `${date}: Siswa baru masuk tgl ${st.effectiveJoinDate} (klik untuk mengisi manual)`
+                                        : `${date}: ${status || 'Belum tercatat — klik untuk mengisi langsung'}${time ? ` (${time})` : ''}${note ? ` - ${note}` : ''}`
+                                    }
                                   >
-                                    <span className={`inline-block w-6 h-6 leading-6 rounded-md text-[10px] text-center font-mono ${badgeClass}`}>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openQuickCellModal({
+                                          studentId: st.id,
+                                          studentName: st.name,
+                                          nisn: st.nisn,
+                                          className: st.class,
+                                          date,
+                                          meetingNumber: mIdx + 1,
+                                          existingRecord: rec,
+                                          isBeforeJoinDate: isBeforeJoin,
+                                          effectiveJoinDate: st.effectiveJoinDate
+                                        })
+                                      }
+                                      className={`inline-flex items-center justify-center w-6 h-6 rounded-md text-[10px] font-mono transition-all cursor-pointer ${badgeClass}`}
+                                    >
                                       {badgeContent}
-                                    </span>
+                                    </button>
                                   </td>
                                 );
                               })}
@@ -1982,9 +2173,10 @@ export const RiwayatView: React.FC = () => {
                     <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-purple-500 inline-block"></span> <strong>S:</strong> Sakit</span>
                     <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block"></span> <strong>I:</strong> Izin</span>
                     <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span> <strong>A:</strong> Alpa</span>
+                    <span className="text-emerald-400 font-semibold">• Klik sel (- / H / T / S / I / A) untuk isi atau ubah langsung</span>
                   </div>
                   <div className="text-[10px] text-slate-500 font-mono">
-                    % Kehadiran = ((H + T) / Total Pertemuan) × 100%
+                    % Kehadiran = ((H + T) / Total Pertemuan Tercatat) × 100%
                   </div>
                 </div>
               </>
@@ -2043,23 +2235,28 @@ export const RiwayatView: React.FC = () => {
       {/* SUBMENU 3: KELOLA, KOREKSI & SINKRONISASI DATA                             */}
       {/* ========================================================================= */}
       {activeSubTab === 'kelola-koreksi' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 animate-in fade-in duration-150">
+        <div className="space-y-6 animate-in fade-in duration-150">
+
+          {/* Panel Utama: Presensi Susulan (Backfill) Per Siswa */}
+          <BackfillAttendancePanel />
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           
-          {/* Left Column: Quick Correction Form */}
+          {/* Left Column: Quick Correction Form (Mendukung Buat Baru & Perbarui / Upsert) */}
           <div className="bg-slate-900 p-6 rounded-3xl border border-slate-800 space-y-5 shadow-xl">
             <div className="flex items-center gap-3 border-b border-slate-800 pb-3">
               <div className="p-2.5 rounded-2xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
                 <Pencil className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white">Formulir Koreksi Cepat Presensi</h3>
-                <p className="text-xs text-slate-400">Ubah status, tanggal, atau jam scan siswa terdaftar</p>
+                <h3 className="text-base font-bold text-white">Formulir Koreksi & Input Cepat (1 Tanggal)</h3>
+                <p className="text-xs text-slate-400">Perbarui catatan yang sudah ada atau buat catatan baru langsung jika belum tercatat</p>
               </div>
             </div>
 
             <form onSubmit={handleQuickCorrectionSubmit} className="space-y-4 text-xs">
               <div>
-                <label className="block font-bold text-slate-300 mb-1.5">1. Pilih Siswa yang Ingin Dikoreksi:</label>
+                <label className="block font-bold text-slate-300 mb-1.5">1. Pilih Siswa:</label>
                 <select
                   value={quickStudentId}
                   onChange={(e) => setQuickStudentId(e.target.value)}
@@ -2087,20 +2284,55 @@ export const RiwayatView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-300 mb-1.5">3. Jam Scan:</label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block font-bold text-slate-300">3. Jam Scan:</label>
+                    <button
+                      type="button"
+                      onClick={() => setQuickTime(normalizeDefaultJamMasuk(settings?.jamMasuk))}
+                      className="text-[10px] text-emerald-400 hover:text-emerald-300 font-semibold cursor-pointer"
+                      title="Gunakan Jam Masuk default sekolah"
+                    >
+                      Jam Masuk ({settings.jamMasuk || '07:00'})
+                    </button>
+                  </div>
                   <input
                     type="text"
                     value={quickTime}
                     onChange={(e) => setQuickTime(e.target.value)}
-                    placeholder="07:15:00"
+                    placeholder="07:00:00"
                     required
                     className="w-full bg-slate-950 border border-slate-800 text-white font-mono rounded-2xl p-3 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
               </div>
 
+              {/* Indikator Mode Upsert (Perbarui vs Buat Baru) */}
+              {quickStudentId && quickDate && (
+                <div className={`p-2.5 rounded-xl border text-[11px] flex items-center gap-2 ${
+                  quickCorrectionExistingLog
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                }`}>
+                  {quickCorrectionExistingLog ? (
+                    <>
+                      <Info className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        <strong>Mode Perbarui:</strong> Ditemukan catatan eksisting ({quickCorrectionExistingLog.status}, jam {cleanTimeFormat(quickCorrectionExistingLog.time)}).
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        <strong>Mode Buat Baru:</strong> Belum ada catatan di tanggal ini — menyimpan akan otomatis membuat log presensi baru.
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+
               <div>
-                <label className="block font-bold text-slate-300 mb-1.5">4. Koreksi Status Kehadiran:</label>
+                <label className="block font-bold text-slate-300 mb-1.5">4. Status Kehadiran:</label>
                 <select
                   value={quickStatus}
                   onChange={(e) => setQuickStatus(e.target.value as AttendanceStatus)}
@@ -2120,17 +2352,25 @@ export const RiwayatView: React.FC = () => {
                   type="text"
                   value={quickNote}
                   onChange={(e) => setQuickNote(e.target.value)}
-                  placeholder="Contoh: Salah scan kartu / Kartu tertinggal / Surat izin dokter"
+                  placeholder="Contoh: Presensi susulan / Salah scan kartu / Surat izin dokter"
                   className="w-full bg-slate-950 border border-slate-800 text-white rounded-2xl p-3 focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
               <button
                 type="submit"
-                className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-black py-3 rounded-2xl flex items-center justify-center gap-2 transition-all shadow-lg shadow-amber-500/20 cursor-pointer text-xs"
+                className={`w-full font-black py-3 rounded-2xl flex items-center justify-center gap-2 transition-all shadow-lg cursor-pointer text-xs ${
+                  quickCorrectionExistingLog
+                    ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/20'
+                    : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-emerald-500/20'
+                }`}
               >
                 <Save className="w-4 h-4" />
-                <span>Simpan Perubahan Presensi Siswa</span>
+                <span>
+                  {quickCorrectionExistingLog
+                    ? 'Perbarui Catatan Presensi Siswa'
+                    : 'Simpan & Buat Catatan Presensi Baru'}
+                </span>
               </button>
             </form>
           </div>
@@ -2254,6 +2494,8 @@ export const RiwayatView: React.FC = () => {
                 Seluruh catatan presensi tersimpan secara aman di database lokal browser Anda dan disinkronkan secara realtime dengan Google Sheets serta Firestore. Anda dapat mencadangkan seluruh data kapan saja melalui menu <b>Pengaturan &gt; Backup & Restore Data</b>.
               </p>
             </div>
+
+          </div>
 
           </div>
 
@@ -2512,6 +2754,142 @@ export const RiwayatView: React.FC = () => {
                 className="flex-1 bg-rose-600 hover:bg-rose-500 text-white font-bold py-2.5 rounded-xl text-xs transition-colors cursor-pointer shadow-lg shadow-rose-600/20"
               >
                 Ya, Kosongkan Sekarang
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Cell Attendance Modal (Isi / Ubah Langsung dari Sel Rekap Matriks) */}
+      {quickCellTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setQuickCellTarget(null)}
+        >
+          <div
+            className="bg-slate-900 border border-slate-800 rounded-3xl max-w-md w-full p-5 sm:p-6 space-y-4 shadow-2xl animate-in zoom-in-95 duration-150"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-2xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
+                  <CalendarPlus className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-white truncate">
+                    {quickCellTarget.studentName}
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Kelas {quickCellTarget.className} • Pertemuan ke-{quickCellTarget.meetingNumber} (
+                    {formatIndonesianDayAndDate(quickCellTarget.date).day},{' '}
+                    {formatIndonesianDayAndDate(quickCellTarget.date).formattedDate})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickCellTarget(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {quickCellTarget.isBeforeJoinDate && (
+              <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/30 text-[11px] text-sky-300 flex items-start gap-2">
+                <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  Tanggal ini sebelum Tanggal Efektif Masuk siswa (<strong>{quickCellTarget.effectiveJoinDate}</strong>). Anda tetap dapat memilih status di bawah jika ingin mencatatnya.
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-300 mb-1">Jam Presensi</label>
+                <input
+                  type="text"
+                  value={quickCellTime}
+                  onChange={e => setQuickCellTime(e.target.value)}
+                  placeholder="07:00:00"
+                  className="w-full bg-slate-950 border border-slate-800 text-white font-mono rounded-xl px-3 py-2 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-300 mb-1">Catatan Audit</label>
+                <input
+                  type="text"
+                  value={quickCellNote}
+                  onChange={e => setQuickCellNote(e.target.value)}
+                  placeholder="Presensi susulan via Matriks"
+                  className="w-full bg-slate-950 border border-slate-800 text-white rounded-xl px-3 py-2 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-[11px] font-bold text-slate-300">
+                Pilih Status (1 klik langsung simpan & sinkron jurnal):
+              </p>
+              <div className="grid grid-cols-5 gap-1.5">
+                {(
+                  [
+                    { status: 'Hadir', short: 'H', label: 'Hadir', cls: 'bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border-emerald-500/40' },
+                    { status: 'Terlambat', short: 'T', label: 'Telat', cls: 'bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border-amber-500/40' },
+                    { status: 'Sakit', short: 'S', label: 'Sakit', cls: 'bg-purple-500/15 hover:bg-purple-500 text-purple-300 hover:text-white border-purple-500/40' },
+                    { status: 'Izin', short: 'I', label: 'Izin', cls: 'bg-sky-500/15 hover:bg-sky-500 text-sky-300 hover:text-slate-950 border-sky-500/40' },
+                    { status: 'Alpa', short: 'A', label: 'Alpa', cls: 'bg-rose-500/15 hover:bg-rose-500 text-rose-300 hover:text-white border-rose-500/40' }
+                  ] as const
+                ).map(item => {
+                  const isCurrent = quickCellTarget.existingRecord?.status === item.status;
+                  return (
+                    <button
+                      key={item.status}
+                      type="button"
+                      onClick={() => handleQuickCellSelectStatus(item.status)}
+                      className={`py-2.5 px-1 rounded-2xl border flex flex-col items-center justify-center gap-0.5 font-bold transition-all cursor-pointer ${item.cls} ${
+                        isCurrent ? 'ring-2 ring-white/70 scale-[1.03]' : ''
+                      }`}
+                    >
+                      <span className="text-sm font-mono font-black">{item.short}</span>
+                      <span className="text-[10px]">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
+              {quickCellTarget.existingRecord ? (
+                <button
+                  type="button"
+                  onClick={handleQuickCellReset}
+                  className="px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500 text-rose-400 hover:text-white border border-rose-500/30 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Kosongkan Sel</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const stId = quickCellTarget.studentId;
+                    setQuickCellTarget(null);
+                    openBackfillForStudent(stId);
+                  }}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-400 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <CalendarPlus className="w-3.5 h-3.5" />
+                  <span>Isi Massal Semua Pertemuan</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setQuickCellTarget(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+              >
+                Tutup
               </button>
             </div>
           </div>

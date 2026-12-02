@@ -10,7 +10,8 @@
         "class": { "type": "string", "maxLength": 50 },
         "gender": { "type": "string", "maxLength": 10 },
         "parentPhone": { "type": "string", "maxLength": 30 },
-        "photoUrl": { "type": "string" }
+        "photoUrl": { "type": "string" },
+        "effectiveJoinDate": { "type": "string", "maxLength": 10 }
       },
       "required": ["name", "nisn", "class"]
     },

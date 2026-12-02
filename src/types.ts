@@ -54,6 +54,7 @@ export interface Student {
   status?: StudentStatus; // 'Aktif' | 'Mutasi' | 'Keluar' (Default: 'Aktif')
   statusDate?: string; // Tanggal Mutasi / Keluar (YYYY-MM-DD)
   statusReason?: string; // Alasan Mutasi / Sekolah Tujuan / Keterangan
+  effectiveJoinDate?: string; // Tanggal Efektif Masuk (YYYY-MM-DD) — kosong = sejak awal semester; terisi = siswa pindahan
   updatedAt?: string;
 }
 

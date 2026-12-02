@@ -1,5 +1,5 @@
 import React from 'react';
-import { Edit3, X, KeyRound, RefreshCw, UserCheck, UserMinus, UserX } from 'lucide-react';
+import { Edit3, X, KeyRound, RefreshCw, UserCheck, UserMinus, UserX, CalendarDays } from 'lucide-react';
 import { Student, StudentStatus } from '../../../types';
 
 interface SiswaModalFormProps {
@@ -24,6 +24,8 @@ interface SiswaModalFormProps {
   setFormStatusDate?: (val: string) => void;
   formStatusReason?: string;
   setFormStatusReason?: (val: string) => void;
+  formEffectiveJoinDate?: string;
+  setFormEffectiveJoinDate?: (val: string) => void;
 }
 
 export const SiswaModalForm: React.FC<SiswaModalFormProps> = ({
@@ -47,7 +49,9 @@ export const SiswaModalForm: React.FC<SiswaModalFormProps> = ({
   formStatusDate = '',
   setFormStatusDate,
   formStatusReason = '',
-  setFormStatusReason
+  setFormStatusReason,
+  formEffectiveJoinDate = '',
+  setFormEffectiveJoinDate
 }) => {
   if (!isOpen) return null;
 
@@ -201,6 +205,61 @@ export const SiswaModalForm: React.FC<SiswaModalFormProps> = ({
                     </div>
                   )}
                 </div>
+              )}
+            </div>
+          )}
+
+          {/* Tanggal Efektif Masuk (Opsional — Membedakan Siswa Reguler vs Siswa Pindahan) */}
+          {setFormEffectiveJoinDate && (
+            <div className="bg-slate-950/70 p-3 rounded-2xl border border-slate-800 space-y-2">
+              <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                <CalendarDays className="w-3.5 h-3.5 text-sky-400" />
+                <span>Tanggal Efektif Masuk (Opsional)</span>
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setFormEffectiveJoinDate('')}
+                  className={`py-2 px-2 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                    !formEffectiveJoinDate
+                      ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                  }`}
+                >
+                  Sejak Awal Semester
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!formEffectiveJoinDate) {
+                      setFormEffectiveJoinDate(new Date().toISOString().split('T')[0]);
+                    }
+                  }}
+                  className={`py-2 px-2 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                    Boolean(formEffectiveJoinDate)
+                      ? 'bg-sky-500/20 text-sky-400 border-sky-500/40'
+                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                  }`}
+                >
+                  Siswa Pindahan
+                </button>
+              </div>
+              {formEffectiveJoinDate ? (
+                <div className="space-y-1">
+                  <input
+                    type="date"
+                    value={formEffectiveJoinDate}
+                    onChange={(e) => setFormEffectiveJoinDate(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-800 text-white font-mono text-xs rounded-xl p-2 focus:outline-none focus:border-sky-500"
+                  />
+                  <p className="text-[10px] text-sky-400/80 leading-relaxed">
+                    Pertemuan sebelum tanggal ini tidak dihitung kosong/bolos pada rekap & presensi susulan.
+                  </p>
+                </div>
+              ) : (
+                <p className="text-[10px] text-slate-500 leading-relaxed">
+                  Biarkan <strong>Sejak Awal Semester</strong> untuk siswa reguler atau siswa yang baru ditambahkan tapi sudah aktif sejak awal (gunakan fitur Presensi Susulan untuk melengkapi).
+                </p>
               )}
             </div>
           )}
