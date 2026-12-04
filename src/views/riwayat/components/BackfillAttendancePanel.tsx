@@ -3,6 +3,8 @@ import { useApp } from '../../../context/AppContext';
 import { AttendanceStatus } from '../../../types';
 import {
   analyzeStudentMeetings,
+  MEETING_SITUATION_META,
+  isSpecialSituation,
   normalizeDefaultJamMasuk
 } from '../../../utils/meetingDetector';
 import { cleanDateFormat, formatIndonesianDayAndDate } from '../../../utils/formatters';
@@ -94,6 +96,7 @@ export const BackfillAttendancePanel: React.FC = () => {
   // Opsi tampilan & konfigurasi input massal
   const [showRecordedMeetings, setShowRecordedMeetings] = useState<boolean>(false);
   const [showPreJoinMeetings, setShowPreJoinMeetings] = useState<boolean>(false);
+  const [showNonKbmMeetings, setShowNonKbmMeetings] = useState<boolean>(false);
   const [extraManualDates, setExtraManualDates] = useState<string[]>([]);
   const [manualDateInput, setManualDateInput] = useState<string>('');
 
@@ -210,7 +213,7 @@ export const BackfillAttendancePanel: React.FC = () => {
     const nextStatus: Record<string, AttendanceStatus> = {};
 
     meetingAnalysis.allMeetings.forEach(m => {
-      if (!m.existingRecord && !m.isBeforeJoinDate) {
+      if (!m.existingRecord && !m.isBeforeJoinDate && !m.isNeutralNonKbm && !m.isEmptyTpMeeting) {
         nextSelected[m.date] = true;
         nextStatus[m.date] = 'Hadir';
       } else if (m.existingRecord) {
@@ -232,10 +235,11 @@ export const BackfillAttendancePanel: React.FC = () => {
     if (!meetingAnalysis) return [];
     return meetingAnalysis.allMeetings.filter(m => {
       if (m.existingRecord && !showRecordedMeetings) return false;
-      if (m.isBeforeJoinDate && !m.existingRecord && !showPreJoinMeetings) return false;
+      if ((m.isNeutralNonKbm || m.isEmptyTpMeeting) && !m.existingRecord && !showNonKbmMeetings) return false;
+      if (m.isBeforeJoinDate && !m.existingRecord && !m.isNeutralNonKbm && !m.isEmptyTpMeeting && !showPreJoinMeetings) return false;
       return true;
     });
-  }, [meetingAnalysis, showRecordedMeetings, showPreJoinMeetings]);
+  }, [meetingAnalysis, showRecordedMeetings, showPreJoinMeetings, showNonKbmMeetings]);
 
   // Daftar tanggal yang siap disimpan
   const checkedEntries = useMemo(() => {
@@ -294,7 +298,7 @@ export const BackfillAttendancePanel: React.FC = () => {
           nextStatus[m.date] = targetStatus;
           affected++;
         }
-      } else if (!m.existingRecord && !m.isBeforeJoinDate) {
+      } else if (!m.existingRecord && !m.isBeforeJoinDate && !m.isNeutralNonKbm && !m.isEmptyTpMeeting) {
         nextSelected[m.date] = true;
         nextStatus[m.date] = targetStatus;
         affected++;
@@ -678,6 +682,26 @@ export const BackfillAttendancePanel: React.FC = () => {
                 <span>Sudah Tercatat ({meetingAnalysis.recordedCount})</span>
               </button>
 
+              {(meetingAnalysis.nonKbmCount > 0 || meetingAnalysis.emptyTpCount > 0) && (
+                <button
+                  type="button"
+                  onClick={() => setShowNonKbmMeetings(v => !v)}
+                  className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    showNonKbmMeetings
+                      ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
+                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                  }`}
+                >
+                  <span>
+                    {meetingAnalysis.nonKbmCount > 0 && meetingAnalysis.emptyTpCount > 0
+                      ? `Non-KBM & TP Kosong (${meetingAnalysis.nonKbmCount + meetingAnalysis.emptyTpCount})`
+                      : meetingAnalysis.emptyTpCount > 0
+                        ? `TP Belum Rekap (${meetingAnalysis.emptyTpCount})`
+                        : `Non-KBM KS/DL/LB (${meetingAnalysis.nonKbmCount})`}
+                  </span>
+                </button>
+              )}
+
               {meetingAnalysis.preJoinMeetings.length > 0 && (
                 <button
                   type="button"
@@ -782,7 +806,12 @@ export const BackfillAttendancePanel: React.FC = () => {
                           </td>
 
                           <td className="py-2.5 px-2 text-center font-mono font-bold text-purple-400">
-                            P{m.meetingNumber}
+                            <div>P{m.meetingNumber}</div>
+                            {isSpecialSituation(m.situationCode) && (
+                              <span className={`inline-block mt-0.5 px-1 py-0.2 rounded border text-[9px] font-black ${MEETING_SITUATION_META[m.situationCode].badgeClass}`}>
+                                {m.situationCode}
+                              </span>
+                            )}
                           </td>
 
                           <td className="py-2.5 px-3">
@@ -794,6 +823,14 @@ export const BackfillAttendancePanel: React.FC = () => {
                               {hasExisting ? (
                                 <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[9px] font-bold">
                                   Sudah Ada ({m.existingRecord?.status})
+                                </span>
+                              ) : m.isNeutralNonKbm ? (
+                                <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${MEETING_SITUATION_META[m.situationCode].badgeClass}`}>
+                                  {MEETING_SITUATION_META[m.situationCode].label} (Netral)
+                                </span>
+                              ) : m.isEmptyTpMeeting ? (
+                                <span className="px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-300 border border-teal-500/35 text-[9px] font-bold">
+                                  TP • Tugas Mandiri (Belum Rekap Kelas)
                                 </span>
                               ) : m.isBeforeJoinDate ? (
                                 <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[9px] font-bold">

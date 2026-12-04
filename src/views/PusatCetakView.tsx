@@ -34,7 +34,7 @@ import {
   Layers,
   ChevronDown
 } from 'lucide-react';
-import { TeachingJournal, Student } from '../types';
+import { TeachingJournal, Student, MeetingSituationCode } from '../types';
 import { 
   ConfigurableSignatureBlock, 
   createDefaultSignatories, 
@@ -42,6 +42,15 @@ import {
   SignatoryItem 
 } from '../components/print/ConfigurableSignatureBlock';
 import { generatePresensiKelasModelAHtml } from '../utils/presensiCetakModelA';
+import {
+  MEETING_SITUATION_META,
+  SPECIAL_SITUATION_CODES,
+  hasAnyClassAttendanceOnDate,
+  isNeutralNonKbmSituation,
+  isSpecialSituation,
+  resolveJournalSituation,
+  resolveMeetingSituationForClassAndDate
+} from '../utils/meetingDetector';
 
 export type DocumentType = 
   | 'jurnal-mengajar'
@@ -457,8 +466,13 @@ export const PusatCetakView: React.FC = () => {
     // Compute Summary Stats
     const totalMeetings = filteredJournals.length;
     let totalAbsenAccum = 0;
+    const usedJournalSituations = new Set<MeetingSituationCode>();
     filteredJournals.forEach(j => {
-      totalAbsenAccum += (j.siswaTidakHadirJml || 0);
+      const code = resolveJournalSituation(j);
+      if (isSpecialSituation(code)) usedJournalSituations.add(code);
+      if (!isNeutralNonKbmSituation(code)) {
+        totalAbsenAccum += (j.siswaTidakHadirJml || 0);
+      }
     });
 
     let rowsHtml = '';
@@ -468,7 +482,14 @@ export const PusatCetakView: React.FC = () => {
       const absenCount = jrn.siswaTidakHadirJml || 0;
       const hadirCount = Math.max(0, totalSiswa - absenCount);
       
-      const isNonKbm = (jrn.materi && (jrn.materi.toLowerCase().includes('libur') || jrn.materi.toLowerCase().includes('tidak ada kbm'))) || (jrn.siswaTidakHadirNama === '-' && absenCount === 0);
+      const sitCode = resolveJournalSituation(jrn);
+      const sitMeta = MEETING_SITUATION_META[sitCode];
+      const isSpecial = isSpecialSituation(sitCode);
+      const isNonKbm = isNeutralNonKbmSituation(sitCode);
+
+      const sitBadgeHtml = isSpecial
+        ? `<span style="display:inline-block;margin-right:4px;padding:1px 5px;border-radius:3px;font-size:7.5pt;font-weight:bold;background-color:${sitMeta.printBg};color:${sitMeta.printColor};border:1px solid ${sitMeta.printBorder};">${sitCode}</span>`
+        : '';
 
       rowsHtml += `
         <tr>
@@ -482,22 +503,24 @@ export const PusatCetakView: React.FC = () => {
             <div style="font-size: 8.5pt; font-weight: normal; color: #334155;">${jrn.mapel || subjectLabel}</div>
           </td>
           <td class="text-left" style="line-height: 1.3;">
-            <strong style="color: #0f172a;">${jrn.materi || '-'}</strong>
+            ${sitBadgeHtml}<strong style="color: #0f172a;">${jrn.materi || '-'}</strong>
             ${jrn.catatan ? `<div style="font-size: 8.5pt; color: #475569; margin-top: 2px;"><em>Catatan:</em> ${jrn.catatan}</div>` : ''}
           </td>
           <td class="text-left" style="line-height: 1.3;">${jrn.metode || '-'}</td>
           <td class="text-left" style="font-size: 8.5pt;">
-            ${isNonKbm ? '<span style="color: #059669; font-weight: bold;">(Non-KBM / Libur)</span>' : (
-              jrn.siswaTidakHadirNama && jrn.siswaTidakHadirNama !== '-'
-                ? `<strong>${jrn.siswaTidakHadirNama}</strong>` 
-                : '<span style="color: #64748b;">Nihil (Hadir Semua)</span>'
-            )}
+            ${isNonKbm
+              ? `<span style="color: ${sitMeta.printColor}; font-weight: bold;">[${sitCode}] ${sitMeta.label}</span>`
+              : (
+                jrn.siswaTidakHadirNama && jrn.siswaTidakHadirNama !== '-'
+                  ? `<strong>${jrn.siswaTidakHadirNama}</strong>` 
+                  : '<span style="color: #64748b;">Nihil (Hadir Semua)</span>'
+              )}
           </td>
-          <td class="text-center font-bold" style="font-size: 8.5pt;">
-            ${jrn.siswaTidakHadirKet && jrn.siswaTidakHadirKet !== '-' ? jrn.siswaTidakHadirKet : (absenCount > 0 ? `${absenCount} Siswa` : '-')}
+          <td class="text-center font-bold" style="font-size: 8.5pt; ${isNonKbm ? `background-color: ${sitMeta.printBg}; color: ${sitMeta.printColor};` : ''}">
+            ${isNonKbm ? sitCode : (jrn.siswaTidakHadirKet && jrn.siswaTidakHadirKet !== '-' ? jrn.siswaTidakHadirKet : (absenCount > 0 ? `${absenCount} Siswa` : '-'))}
           </td>
-          <td class="text-center font-bold" style="background-color: #f8fafc;">
-            ${hadirCount} / ${totalSiswa}
+          <td class="text-center font-bold" style="background-color: ${isNonKbm ? sitMeta.printBg : '#f8fafc'}; color: ${isNonKbm ? sitMeta.printColor : '#000000'};">
+            ${isNonKbm ? `${sitCode} (Netral)` : `${hadirCount} / ${totalSiswa}`}
           </td>
           <td class="text-center" style="font-size: 8.5pt;">
             ${jrn.paraf || '✓ Paraf'}
@@ -505,6 +528,8 @@ export const PusatCetakView: React.FC = () => {
         </tr>
       `;
     });
+
+    const orderedUsedJournalSituations = SPECIAL_SITUATION_CODES.filter(c => usedJournalSituations.has(c));
 
     return `
       <div class="doc-title">JURNAL & AGENDA KEGIATAN BELAJAR MENGAJAR (KBM)</div>
@@ -570,6 +595,16 @@ export const PusatCetakView: React.FC = () => {
           `}
         </tbody>
       </table>
+
+      ${orderedUsedJournalSituations.length > 0 ? `
+        <div style="font-size: 8.5pt; color: #334155; margin-top: 6px; padding: 5px 8px; border: 1px dashed #94a3b8; border-radius: 4px; background-color: #f8fafc;">
+          <strong>Keterangan Simbol Situasi Pertemuan:</strong>
+          ${orderedUsedJournalSituations.map(code => {
+            const meta = MEETING_SITUATION_META[code];
+            return `<span style="display:inline-block;margin:0 4px 0 6px;padding:0 4px;border-radius:3px;font-weight:bold;background-color:${meta.printBg};color:${meta.printColor};border:1px solid ${meta.printBorder};">${code}</span>${meta.label}${meta.isNeutralNonKbm ? ' (Netral %)' : ' (KBM Aktif)'}`;
+          }).join(' • ')}
+        </div>
+      ` : ''}
     `;
   };
 
@@ -586,6 +621,7 @@ export const PusatCetakView: React.FC = () => {
       'Tanggal',
       'Kelas',
       'Mata Pelajaran',
+      'Situasi Pertemuan',
       'Materi Pokok / KD',
       'Kegiatan / Metode Pembelajaran',
       'Siswa Tidak Hadir (Nama)',
@@ -598,12 +634,15 @@ export const PusatCetakView: React.FC = () => {
 
     const rows = filteredJournals.map((j, idx) => {
       const dayInfo = formatIndonesianDayAndDate(j.date);
+      const sitCode = resolveJournalSituation(j);
+      const sitLabel = isSpecialSituation(sitCode) ? `[${sitCode}] ${MEETING_SITUATION_META[sitCode].label}` : 'KBM Normal';
       return [
         idx + 1,
         `"${dayInfo.day}"`,
         `"${j.date}"`,
         `"${j.kelas}"`,
         `"${j.mapel || settings?.mapelDefault || '-'}"`,
+        `"${sitLabel}"`,
         `"${(j.materi || '-').replace(/"/g, '""')}"`,
         `"${(j.metode || '-').replace(/"/g, '""')}"`,
         `"${(j.siswaTidakHadirNama || '-').replace(/"/g, '""')}"`,
@@ -629,11 +668,51 @@ export const PusatCetakView: React.FC = () => {
     showToast('File CSV Jurnal Mengajar berhasil diunduh.', 'success');
   };
 
+  // Helper tanggal pertemuan bulanan (gabungan presensi + jurnal situasi khusus KS/DL/TP/LB pada bulan terpilih)
+  const getMonthlyMeetingDatesWithSpecial = () => {
+    const monthPrefix = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+    const set = new Set<string>();
+    monthlyAttendance.forEach(a => {
+      if (a.date) set.add(cleanDateFormat(a.date));
+    });
+    (journals || []).forEach(j => {
+      const d = cleanDateFormat(j.date);
+      if (!d || !d.startsWith(monthPrefix)) return;
+      if (selectedClass !== 'SEMUA' && (j.kelas || '').trim().toLowerCase() !== selectedClass.trim().toLowerCase()) return;
+      if (isSpecialSituation(resolveJournalSituation(j))) {
+        set.add(d);
+      }
+    });
+    return Array.from(set).sort();
+  };
+
   // 3. Generate HTML for Rekap Presensi Bulanan (Detail Pertemuan + Rekap Kanan H, T, S, I, A & %)
   const generateRekapBulananHtml = () => {
     const monthLabel = `${monthNames[selectedMonth - 1]} ${selectedYear}`;
     const targetClassLabel = selectedClass === 'SEMUA' ? 'Semua Kelas' : `Kelas ${selectedClass}`;
-    const meetingDates = Array.from(new Set<string>(monthlyAttendance.map(a => a.date).filter(Boolean))).sort();
+    const meetingDates = getMonthlyMeetingDatesWithSpecial();
+    const classArg = selectedClass === 'SEMUA' ? undefined : selectedClass;
+
+    const colSituations = new Map<string, ReturnType<typeof resolveMeetingSituationForClassAndDate>>();
+    const usedSpecialSet = new Set<MeetingSituationCode>();
+    const agendaFootnotes: { num: number; shortDate: string; code: MeetingSituationCode; note: string }[] = [];
+
+    meetingDates.forEach((d, idx) => {
+      const sit = resolveMeetingSituationForClassAndDate(journals || [], d, classArg);
+      colSituations.set(d, sit);
+      if (isSpecialSituation(sit.code)) {
+        usedSpecialSet.add(sit.code);
+        const parts = d.split('-');
+        const shortDate = parts.length === 3 ? `${parts[2]}/${parts[1]}` : d;
+        agendaFootnotes.push({
+          num: idx + 1,
+          shortDate,
+          code: sit.code,
+          note: sit.materi || sit.note || MEETING_SITUATION_META[sit.code].label
+        });
+      }
+    });
+    const usedSpecialList = SPECIAL_SITUATION_CODES.filter(c => usedSpecialSet.has(c));
 
     let grandH = 0;
     let grandT = 0;
@@ -660,7 +739,8 @@ export const PusatCetakView: React.FC = () => {
       grandA += a;
 
       const meetingCellsHtml = meetingDates.length > 0 ? meetingDates.map(date => {
-        const log = stLogs.find(l => l.date === date);
+        const log = stLogs.find(l => cleanDateFormat(l.date) === date);
+        const cellSit = resolveMeetingSituationForClassAndDate(journals || [], date, st.class);
         let code = '-';
         let bg = 'transparent';
         let color = '#94a3b8';
@@ -670,8 +750,16 @@ export const PusatCetakView: React.FC = () => {
           else if (log.status === 'Sakit') { code = 'S'; bg = '#f3e8ff'; color = '#7e22ce'; }
           else if (log.status === 'Izin') { code = 'I'; bg = '#e0f2fe'; color = '#0369a1'; }
           else if (log.status === 'Alpa') { code = 'A'; bg = '#ffe4e6'; color = '#be123c'; }
+        } else if (
+          cellSit.isNeutralNonKbm ||
+          (cellSit.code === 'TP' && !hasAnyClassAttendanceOnDate(attendance, students, date, st.class))
+        ) {
+          const meta = MEETING_SITUATION_META[cellSit.code];
+          code = cellSit.code;
+          bg = meta.printBg;
+          color = meta.printColor;
         }
-        return `<td class="text-center font-bold" style="font-size: 8.5pt; background-color: ${bg}; color: ${color}; padding: 3px 1px;">${code}</td>`;
+        return `<td class="text-center font-bold" style="font-size: 8pt; background-color: ${bg} !important; color: ${color} !important; padding: 3px 1px;">${code}</td>`;
       }).join('') : '';
 
       rowsHtml += `
@@ -702,7 +790,7 @@ export const PusatCetakView: React.FC = () => {
       <div class="doc-subtitle">Bulan: <strong>${monthLabel}</strong> | Sasaran: <strong>${targetClassLabel}</strong></div>
       <div class="meta-grid" style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 10pt;">
         <div>Tahun Ajaran: <strong>${settings?.tahunAjaran || '-'}</strong> | Semester: <strong>${settings?.semester || '-'}</strong></div>
-        <div>Total Siswa: <strong>${filteredStudents.length} Peserta Didik</strong> | Pertemuan: <strong>${meetingDates.length} Hari KBM</strong></div>
+        <div>Total Siswa: <strong>${filteredStudents.length} Peserta Didik</strong> | Pertemuan: <strong>${meetingDates.length} Tanggal</strong></div>
       </div>
       <table>
         <thead>
@@ -721,7 +809,12 @@ export const PusatCetakView: React.FC = () => {
             ${meetingDates.map((d, dIdx) => {
               const parts = d.split('-');
               const shortDate = parts.length === 3 ? `${parts[2]}/${parts[1]}` : d;
-              return `<th style="width: 26px; padding: 3px 1px; font-size: 7.5pt;" title="${d}">P${dIdx + 1}<br/><span style="font-size: 7pt; font-weight: normal; color: #475569;">${shortDate}</span></th>`;
+              const colSit = colSituations.get(d);
+              const meta = colSit && isSpecialSituation(colSit.code) ? MEETING_SITUATION_META[colSit.code] : null;
+              const badgeHtml = meta
+                ? `<br/><span style="display:inline-block;margin-top:1px;padding:0 2px;border-radius:2px;font-size:6.5pt;font-weight:bold;border:1px solid ${meta.printBorder};color:${meta.printColor} !important;background-color:#ffffff !important;">${meta.code}</span>`
+                : '';
+              return `<th style="width: 28px; padding: 3px 1px; font-size: 7.5pt; ${meta ? `background-color: ${meta.printBg} !important; color: ${meta.printColor} !important;` : ''}" title="${d}">P${dIdx + 1}<br/><span style="font-size: 7pt; font-weight: normal; color: #475569;">${shortDate}</span>${badgeHtml}</th>`;
             }).join('')}
             <th style="width: 28px; color: #15803d; background-color: #dcfce7; font-size: 8.5pt;" title="Hadir">H</th>
             <th style="width: 28px; color: #b45309; background-color: #fef3c7; font-size: 8.5pt;" title="Terlambat">T</th>
@@ -737,7 +830,13 @@ export const PusatCetakView: React.FC = () => {
           <tr style="background-color: #f1f5f9; font-weight: bold; border-top: 2px solid #000000; font-size: 9pt;">
             <td colspan="5" class="text-center" style="padding: 6px;">JUMLAH HADIR FISIK KELAS (H + T)</td>
             ${meetingDates.map(d => {
-              const countPhysical = monthlyAttendance.filter(a => a.date === d && (a.status === 'Hadir' || a.status === 'Terlambat')).length;
+              const colLogs = monthlyAttendance.filter(a => cleanDateFormat(a.date) === d);
+              const colSit = colSituations.get(d);
+              if ((colSit?.isNeutralNonKbm || colSit?.code === 'TP') && colLogs.length === 0) {
+                const meta = MEETING_SITUATION_META[colSit.code];
+                return `<td class="text-center font-mono font-bold" style="padding: 4px 1px; color: ${meta.printColor} !important; font-size: 7.5pt; background-color: ${meta.printBg} !important;">${meta.code}</td>`;
+              }
+              const countPhysical = colLogs.filter(a => a.status === 'Hadir' || a.status === 'Terlambat').length;
               return `<td class="text-center font-mono font-bold" style="padding: 4px 1px; color: #15803d; font-size: 8pt; background-color: #f8fafc;">${countPhysical}</td>`;
             }).join('')}
             <td class="text-center" style="color: #15803d; background-color: #dcfce7;">${grandH}</td>
@@ -750,18 +849,34 @@ export const PusatCetakView: React.FC = () => {
           </tr>
         </tfoot>
       </table>
-      <div style="font-size: 9pt; color: #334155; margin-top: 6px; display: flex; justify-content: space-between; align-items: center;">
-        <div>
-          <strong>Keterangan Status:</strong> 
-          <span style="color: #15803d; font-weight: bold;">H:</span> Hadir Tepat Waktu | 
-          <span style="color: #b45309; font-weight: bold;">T:</span> Terlambat | 
-          <span style="color: #6b21a8; font-weight: bold;">S:</span> Sakit | 
-          <span style="color: #0369a1; font-weight: bold;">I:</span> Izin Resmi | 
-          <span style="color: #be123c; font-weight: bold;">A:</span> Alpa (Tanpa Keterangan)
+      <div style="font-size: 8.5pt; color: #334155; margin-top: 6px; padding: 5px 8px; border: 1px dashed #94a3b8; border-radius: 4px; background-color: #fafafa;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
+          <div>
+            <strong>Keterangan Status:</strong> 
+            <span style="color: #15803d; font-weight: bold;">H:</span> Hadir Tepat Waktu | 
+            <span style="color: #b45309; font-weight: bold;">T:</span> Terlambat | 
+            <span style="color: #6b21a8; font-weight: bold;">S:</span> Sakit | 
+            <span style="color: #0369a1; font-weight: bold;">I:</span> Izin Resmi | 
+            <span style="color: #be123c; font-weight: bold;">A:</span> Alpa (Tanpa Keterangan)
+          </div>
+          <div>
+            <strong>Rumus Kehadiran:</strong> % = ((H + T) / Total Pertemuan KBM Aktif) × 100%
+          </div>
         </div>
-        <div>
-          <strong>Rumus Kehadiran:</strong> % = ((H + T) / Total Pertemuan) × 100%
-        </div>
+        ${usedSpecialList.length > 0 ? `
+          <div style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed #cbd5e1;">
+            <strong>Simbol Situasi Khusus:</strong>
+            ${usedSpecialList.map(code => {
+              const meta = MEETING_SITUATION_META[code];
+              return `<span style="display:inline-block;margin:0 4px 0 6px;padding:0 4px;border-radius:3px;font-weight:bold;background-color:${meta.printBg};color:${meta.printColor};border:1px solid ${meta.printBorder};">${code}</span>${meta.label}${meta.isNeutralNonKbm ? ' (Netral %)' : ' (KBM Aktif)'}`;
+            }).join(' • ')}
+            ${agendaFootnotes.length > 0 ? `
+              <div style="margin-top: 3px; font-size: 8pt; color: #475569;">
+                <strong>Catatan Agenda:</strong> ${agendaFootnotes.map(item => `P${item.num} (${item.shortDate}) [${item.code}]: ${item.note}`).join(' | ')}
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
       </div>
     `;
   };
@@ -773,8 +888,13 @@ export const PusatCetakView: React.FC = () => {
       return;
     }
 
-    const meetingDates = Array.from(new Set<string>(monthlyAttendance.map(a => a.date).filter(Boolean))).sort();
-    const meetingHeaders = meetingDates.map((d, i) => `P${i + 1} (${d})`);
+    const meetingDates = getMonthlyMeetingDatesWithSpecial();
+    const classArg = selectedClass === 'SEMUA' ? undefined : selectedClass;
+    const meetingHeaders = meetingDates.map((d, i) => {
+      const colSit = resolveMeetingSituationForClassAndDate(journals || [], d, classArg);
+      const sitSuffix = isSpecialSituation(colSit.code) ? ` [${colSit.code}]` : '';
+      return `P${i + 1} (${d})${sitSuffix}`;
+    });
     const headers = [
       'No',
       'NISN',
@@ -803,14 +923,19 @@ export const PusatCetakView: React.FC = () => {
       const pct = totalRec > 0 ? Math.round((totalPhysical / totalRec) * 100) : 0;
 
       const meetingStatuses = meetingDates.map(date => {
-        const log = stLogs.find(l => l.date === date);
-        if (!log) return '-';
-        if (log.status === 'Hadir') return 'H';
-        if (log.status === 'Terlambat') return 'T';
-        if (log.status === 'Sakit') return 'S';
-        if (log.status === 'Izin') return 'I';
-        if (log.status === 'Alpa') return 'A';
-        return '-';
+        const log = stLogs.find(l => cleanDateFormat(l.date) === date);
+        if (log) {
+          if (log.status === 'Hadir') return 'H';
+          if (log.status === 'Terlambat') return 'T';
+          if (log.status === 'Sakit') return 'S';
+          if (log.status === 'Izin') return 'I';
+          if (log.status === 'Alpa') return 'A';
+          return '-';
+        }
+        const cellSit = resolveMeetingSituationForClassAndDate(journals || [], date, st.class);
+        return cellSit.isNeutralNonKbm || (cellSit.code === 'TP' && !hasAnyClassAttendanceOnDate(attendance, students, date, st.class))
+          ? cellSit.code
+          : '-';
       });
 
       return [

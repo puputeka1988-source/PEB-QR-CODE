@@ -45,6 +45,8 @@
         "metode": { "type": "string", "maxLength": 200 },
         "siswaTidakHadirNama": { "type": "string", "maxLength": 1000 },
         "catatan": { "type": "string", "maxLength": 1000 },
+        "sessionSituation": { "type": "string", "enum": ["NORMAL", "KS", "DL", "TP", "LB"] },
+        "sessionSituationNote": { "type": "string", "maxLength": 500 },
         "timestamp": { "type": "number" }
       },
       "required": ["date", "kelas", "materi"]

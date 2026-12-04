@@ -1,8 +1,23 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { TeachingJournal } from '../types';
+import { MeetingSituationCode, TeachingJournal } from '../types';
 import { formatIndonesianDayAndDate, cleanDateFormat } from '../utils/formatters';
 import { sortClassesByTeachingSchedule } from '../utils/scheduleHelper';
+import {
+  MEETING_SITUATION_META,
+  SPECIAL_SITUATION_CODES,
+  EmptyTpMeetingItem,
+  detectEmptyTpMeetings,
+  isNeutralNonKbmSituation,
+  isSpecialSituation,
+  normalizeDefaultJamMasuk,
+  resolveJournalSituation
+} from '../utils/meetingDetector';
+import {
+  TpModeAEmbeddedPanel,
+  TpModeAQuickFillModal,
+  TpModeAState
+} from '../components/tp/TpModeAQuickFillPanel';
 import { printElementById } from '../utils/printHelper';
 import { SubNavHeader } from '../components/layout/SubNavHeader';
 import { OfficialKopSurat } from '../components/print/OfficialKopSurat';
@@ -25,6 +40,8 @@ export const JurnalMengajarView: React.FC = () => {
     addJournal, 
     updateJournal, 
     deleteJournal, 
+    markClassMeetingSituation,
+    fillClassAttendanceForTp,
     clearAttendanceForClassAndDate,
     syncAllJournalsWithAttendance,
     syncJournalAttendanceForClassAndDate,
@@ -39,6 +56,7 @@ export const JurnalMengajarView: React.FC = () => {
 
   // Filters for Daftar Submenu
   const [selectedClass, setSelectedClass] = useState<string>('Semua Kelas');
+  const [situationFilter, setSituationFilter] = useState<'SEMUA' | MeetingSituationCode>('SEMUA');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [monthFilter, setMonthFilter] = useState<string>('');
 
@@ -61,6 +79,8 @@ export const JurnalMengajarView: React.FC = () => {
   const [formTotalSiswa, setFormTotalSiswa] = useState<number>(30);
   const [formParaf, setFormParaf] = useState<string>('Paraf');
   const [formCatatan, setFormCatatan] = useState<string>('-');
+  const [formSituation, setFormSituation] = useState<MeetingSituationCode>('NORMAL');
+  const [applyToAllClasses, setApplyToAllClasses] = useState<boolean>(false);
   const [customKotaTandaTangan, setCustomKotaTandaTangan] = useState<string>(settings.kotaTandaTangan || 'Bula');
   
   // Integration Settings & Status
@@ -84,6 +104,22 @@ export const JurnalMengajarView: React.FC = () => {
   const [isGuidanceModalOpen, setIsGuidanceModalOpen] = useState<boolean>(false);
   const [clearAttendanceOnSave, setClearAttendanceOnSave] = useState<boolean>(false);
 
+  // Mode A: Rekap Cepat Presensi Tugas Mandiri (TP)
+  const [tpModeA, setTpModeA] = useState<TpModeAState>({
+    enabled: true,
+    exceptions: {},
+    note: 'Tugas Mandiri / Guru Piket (TP)',
+    time: normalizeDefaultJamMasuk(settings?.jamMasuk),
+    overwriteExisting: false
+  });
+  const [tpModalTarget, setTpModalTarget] = useState<EmptyTpMeetingItem | null>(null);
+  const [quickFillingTpKey, setQuickFillingTpKey] = useState<string | null>(null);
+
+  const emptyTpMeetings = useMemo(
+    () => detectEmptyTpMeetings(journals, attendance, students),
+    [journals, attendance, students]
+  );
+
   // Clear Attendance In-App Modal State
   const [clearAttModal, setClearAttModal] = useState<{
     isOpen: boolean;
@@ -100,26 +136,75 @@ export const JurnalMengajarView: React.FC = () => {
     return attendance.filter(a => cleanDateFormat(a.date) === cleanD && a.class && a.class.trim().toLowerCase() === cleanC).length;
   }, [attendance, formDate, formKelas]);
 
-  // Apply Special Condition Preset Handler
-  const handleApplyPreset = (preset: SpecialPreset) => {
-    setFormMateri(preset.materiTemplate);
-    setFormMetode(preset.metodeTemplate);
-    setFormCatatan(preset.catatanTemplate);
+  // Select Situation Code Handler (NORMAL / KS / DL / TP / LB)
+  const handleSelectSituation = (code: MeetingSituationCode, fillTemplateIfEmpty: boolean = true) => {
+    setFormSituation(code);
+    const meta = MEETING_SITUATION_META[code];
 
-    if (preset.presensiStatus === 'empty') {
-      // Kondisi 1 (Libur) & Kondisi 2 (Kegiatan Non-KBM): Presensi kosong / tidak hadir 0
+    if (fillTemplateIfEmpty && code !== 'NORMAL') {
+      const currentMateriLower = (formMateri || '').trim().toLowerCase();
+      const isDefaultOrEmpty =
+        !currentMateriLower ||
+        currentMateriLower.startsWith('kegiatan sekolah:') ||
+        currentMateriLower.startsWith('guru dinas luar') ||
+        currentMateriLower.startsWith('hari libur') ||
+        currentMateriLower.includes('(penugasan mandiri') ||
+        currentMateriLower.includes('(tugas mandiri');
+
+      if (isDefaultOrEmpty) {
+        setFormMateri(meta.defaultMateri);
+      }
+      setFormMetode(meta.defaultMetode);
+      setFormCatatan(meta.defaultCatatan);
+    }
+
+    if (isNeutralNonKbmSituation(code)) {
       setFormSiswaTidakHadirNama('-');
-      setFormSiswaTidakHadirKet('-');
+      setFormSiswaTidakHadirKet(code);
       setFormSiswaTidakHadirJml(0);
       setIntegrationInfo(null);
       setClearAttendanceOnSave(true);
     } else {
-      // Kondisi 3 (Asinkron) & Kondisi 4 (Ujian): Integrasikan presensi siswa otomatis
       setClearAttendanceOnSave(false);
+      if (code === 'TP') {
+        setTpModeA(prev => ({
+          ...prev,
+          enabled: existingAttendanceCountOnFormDate === 0,
+          time: prev.time || normalizeDefaultJamMasuk(settings?.jamMasuk)
+        }));
+      }
+      if (formDate && formKelas) {
+        handleAutoLookupAttendance(formDate, formKelas, countUnrecordedAsAlpa, false);
+      }
+    }
+  };
+
+  // Apply Special Condition Preset Handler
+  const handleApplyPreset = (preset: SpecialPreset) => {
+    setFormSituation(preset.situationCode);
+    setFormMateri(preset.materiTemplate);
+    setFormMetode(preset.metodeTemplate);
+    setFormCatatan(preset.catatanTemplate);
+
+    if (isNeutralNonKbmSituation(preset.situationCode)) {
+      setFormSiswaTidakHadirNama('-');
+      setFormSiswaTidakHadirKet(preset.situationCode);
+      setFormSiswaTidakHadirJml(0);
+      setIntegrationInfo(null);
+      setClearAttendanceOnSave(true);
+    } else {
+      setClearAttendanceOnSave(false);
+      if (preset.situationCode === 'TP') {
+        setTpModeA(prev => ({
+          ...prev,
+          enabled: existingAttendanceCountOnFormDate === 0,
+          time: prev.time || normalizeDefaultJamMasuk(settings?.jamMasuk)
+        }));
+      }
       handleAutoLookupAttendance(formDate, formKelas, countUnrecordedAsAlpa, false);
     }
 
-    showToast(`Template "${preset.shortTitle}" berhasil diterapkan ke form jurnal.`, 'success');
+    showToast(`Situasi [${preset.situationCode}] "${preset.shortTitle}" berhasil diterapkan ke form jurnal.`, 'success');
   };
 
   useEffect(() => {
@@ -285,6 +370,8 @@ export const JurnalMengajarView: React.FC = () => {
       setFormMetode('Diskusi Kelompok & Penugasan');
       setFormParaf('Paraf');
       setFormCatatan('Siswa mengikuti pembelajaran dengan tertib.');
+      setFormSituation('NORMAL');
+      setApplyToAllClasses(false);
       handleAutoLookupAttendance(today, targetJournalClass, countUnrecordedAsAlpa, false);
       setActiveSubTab('Jurnal Mengajar', 'isi-jurnal');
       setTargetJournalClass(null);
@@ -302,6 +389,8 @@ export const JurnalMengajarView: React.FC = () => {
     setFormMetode('Diskusi Kelompok & Penugasan');
     setFormParaf('Paraf');
     setFormCatatan('Siswa mengikuti pembelajaran dengan tertib.');
+    setFormSituation('NORMAL');
+    setApplyToAllClasses(false);
     setClearAttendanceOnSave(false);
     
     handleAutoLookupAttendance(today, defaultCls, countUnrecordedAsAlpa, false);
@@ -310,28 +399,35 @@ export const JurnalMengajarView: React.FC = () => {
 
   // Open Form for Editing Existing Journal
   const handleOpenEditForm = (j: TeachingJournal) => {
+    const resolvedSit = resolveJournalSituation(j);
+    const isNeutral = isNeutralNonKbmSituation(resolvedSit);
+
     setEditingJournal(j);
     setFormDate(j.date);
     setFormKelas(j.kelas);
     setFormMapel(j.mapel);
     setFormMateri(j.materi);
     setFormMetode(j.metode);
-    setFormSiswaTidakHadirNama(j.siswaTidakHadirNama || '-');
-    setFormSiswaTidakHadirKet(j.siswaTidakHadirKet || '-');
-    setFormSiswaTidakHadirJml(j.siswaTidakHadirJml || 0);
+    setFormSiswaTidakHadirNama(isNeutral ? '-' : (j.siswaTidakHadirNama || '-'));
+    setFormSiswaTidakHadirKet(isNeutral ? resolvedSit : (j.siswaTidakHadirKet || '-'));
+    setFormSiswaTidakHadirJml(isNeutral ? 0 : (j.siswaTidakHadirJml || 0));
     setFormTotalSiswa(j.totalSiswa || 30);
     setFormParaf(j.paraf || 'Paraf');
     setFormCatatan(j.catatan || '-');
+    setFormSituation(resolvedSit);
+    setApplyToAllClasses(false);
+    setClearAttendanceOnSave(isNeutral);
 
-    const isNonKbm = (j.materi && (j.materi.toLowerCase().includes('libur') || j.materi.toLowerCase().includes('tidak ada kbm') || j.materi.toLowerCase().includes('non-kbm'))) || (j.siswaTidakHadirNama === '-' && j.siswaTidakHadirJml === 0);
-    setClearAttendanceOnSave(isNonKbm);
-
-    handleAutoLookupAttendance(j.date, j.kelas, countUnrecordedAsAlpa, false);
+    if (!isNeutral) {
+      handleAutoLookupAttendance(j.date, j.kelas, countUnrecordedAsAlpa, false);
+    } else {
+      setIntegrationInfo(null);
+    }
     setActiveSubTab('Jurnal Mengajar', 'isi-jurnal');
   };
 
   // Handle Form Submit
-  const handleSaveForm = (e: React.FormEvent) => {
+  const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formMateri.trim()) {
       showToast('Pokok bahasan / materi tidak boleh kosong.', 'warning');
@@ -339,6 +435,39 @@ export const JurnalMengajarView: React.FC = () => {
     }
 
     const dayInfo = formatIndonesianDayAndDate(formDate);
+    const isNeutral = isNeutralNonKbmSituation(formSituation);
+
+    // Jika menerapkan situasi khusus ke seluruh kelas sekaligus
+    if (!editingJournal && applyToAllClasses && availableClasses.length > 0) {
+      await markClassMeetingSituation({
+        date: formDate,
+        targetClasses: availableClasses,
+        situationCode: formSituation,
+        title: formMateri.trim(),
+        metode: formMetode.trim(),
+        note: formCatatan.trim() || '-',
+        mapel: formMapel.trim() || settings.mataPelajaran || 'Agenda Sekolah',
+        clearExistingAttendance: isNeutral && clearAttendanceOnSave
+      });
+      if (formSituation === 'TP' && tpModeA.enabled) {
+        await fillClassAttendanceForTp({
+          date: formDate,
+          targetClasses: availableClasses,
+          defaultStatus: 'Hadir',
+          exceptions: tpModeA.exceptions,
+          note: tpModeA.note,
+          time: tpModeA.time,
+          overwriteExisting: tpModeA.overwriteExisting,
+          syncJournals: true
+        });
+        setTpModeA(prev => ({ ...prev, exceptions: {} }));
+      }
+      setEditingJournal(null);
+      setApplyToAllClasses(false);
+      setClearAttendanceOnSave(false);
+      setActiveSubTab('Jurnal Mengajar', 'daftar-jurnal');
+      return;
+    }
 
     const payload = {
       date: formDate,
@@ -347,15 +476,19 @@ export const JurnalMengajarView: React.FC = () => {
       mapel: formMapel,
       materi: formMateri.trim(),
       metode: formMetode.trim(),
-      siswaTidakHadirNama: formSiswaTidakHadirNama.trim() || '-',
-      siswaTidakHadirKet: formSiswaTidakHadirKet.trim() || '-',
-      siswaTidakHadirJml: formSiswaTidakHadirJml,
+      siswaTidakHadirNama: isNeutral ? '-' : (formSiswaTidakHadirNama.trim() || '-'),
+      siswaTidakHadirKet: isNeutral ? formSituation : (formSiswaTidakHadirKet.trim() || '-'),
+      siswaTidakHadirJml: isNeutral ? 0 : formSiswaTidakHadirJml,
       totalSiswa: formTotalSiswa,
       paraf: formParaf.trim() || 'Paraf',
-      catatan: formCatatan.trim() || '-'
+      catatan: formCatatan.trim() || '-',
+      sessionSituation: formSituation,
+      sessionSituationNote: isSpecialSituation(formSituation)
+        ? (formCatatan.trim() && formCatatan.trim() !== '-' ? formCatatan.trim() : formMateri.trim()).slice(0, 500)
+        : ''
     };
 
-    if (clearAttendanceOnSave) {
+    if (isNeutral && clearAttendanceOnSave) {
       clearAttendanceForClassAndDate(formDate, formKelas);
     }
 
@@ -367,7 +500,23 @@ export const JurnalMengajarView: React.FC = () => {
       showToast('Jurnal mengajar baru berhasil disimpan!', 'success');
     }
 
+    // Jika situasi TP dan Mode A diaktifkan, otomatis isi presensi sekelas + pengecualian & sinkronkan jurnal
+    if (formSituation === 'TP' && tpModeA.enabled && formKelas) {
+      await fillClassAttendanceForTp({
+        date: formDate,
+        targetClasses: [formKelas],
+        defaultStatus: 'Hadir',
+        exceptions: tpModeA.exceptions,
+        note: tpModeA.note,
+        time: tpModeA.time,
+        overwriteExisting: tpModeA.overwriteExisting,
+        syncJournals: true
+      });
+      setTpModeA(prev => ({ ...prev, exceptions: {} }));
+    }
+
     setEditingJournal(null);
+    setApplyToAllClasses(false);
     setClearAttendanceOnSave(false);
     setActiveSubTab('Jurnal Mengajar', 'daftar-jurnal');
   };
@@ -375,12 +524,14 @@ export const JurnalMengajarView: React.FC = () => {
   // Reset pagination to page 1 on filter changes
   useEffect(() => {
     setPage(1);
-  }, [selectedClass, monthFilter, searchTerm]);
+  }, [selectedClass, situationFilter, monthFilter, searchTerm]);
 
   // Filtered Journals List for Main Screen View
   const filteredJournals = useMemo(() => {
     return journals.filter(j => {
       const matchClass = selectedClass === 'Semua Kelas' || j.kelas === selectedClass;
+      const resolvedSit = resolveJournalSituation(j);
+      const matchSituation = situationFilter === 'SEMUA' || resolvedSit === situationFilter;
       const matchMonth = !monthFilter || j.date.startsWith(monthFilter);
       const q = (searchTerm || '').toLowerCase();
       const matchSearch = !searchTerm || 
@@ -388,11 +539,12 @@ export const JurnalMengajarView: React.FC = () => {
         (j.mapel && j.mapel.toLowerCase().includes(q)) ||
         (j.kelas && j.kelas.toLowerCase().includes(q)) ||
         (j.day && j.day.toLowerCase().includes(q)) ||
-        (j.catatan && j.catatan.toLowerCase().includes(q));
+        (j.catatan && j.catatan.toLowerCase().includes(q)) ||
+        resolvedSit.toLowerCase().includes(q);
 
-      return matchClass && matchMonth && matchSearch;
+      return matchClass && matchSituation && matchMonth && matchSearch;
     }).sort((a, b) => b.date.localeCompare(a.date));
-  }, [journals, selectedClass, monthFilter, searchTerm]);
+  }, [journals, selectedClass, situationFilter, monthFilter, searchTerm]);
 
   // Paginated journals for active page
   const paginatedJournals = useMemo(() => {
@@ -432,20 +584,23 @@ export const JurnalMengajarView: React.FC = () => {
     }
 
     let csvContent = 'data:text/csv;charset=utf-8,';
-    csvContent += 'No,Hari/Tanggal,Kelas,Mata Pelajaran,Pokok Bahasan Materi,Metode Pembelajaran,Siswa Tidak Hadir,Keterangan,Jumlah Tidak Hadir,Total Siswa,Paraf,Catatan\n';
+    csvContent += 'No,Hari/Tanggal,Kelas,Mata Pelajaran,Situasi Pertemuan,Pokok Bahasan Materi,Metode Pembelajaran,Siswa Tidak Hadir,Keterangan,Jumlah Tidak Hadir,Total Siswa,Paraf,Catatan\n';
 
     filteredJournals.forEach((j, index) => {
       const dayDate = `${j.day}, ${j.date}`;
+      const sitCode = resolveJournalSituation(j);
+      const sitLabel = sitCode === 'NORMAL' ? 'KBM Normal' : `${sitCode} - ${MEETING_SITUATION_META[sitCode].label}`;
       const row = [
         index + 1,
         `"${dayDate}"`,
         `"${j.kelas}"`,
         `"${j.mapel}"`,
+        `"${sitLabel}"`,
         `"${j.materi.replace(/"/g, '""')}"`,
         `"${j.metode.replace(/"/g, '""')}"`,
         `"${(j.siswaTidakHadirNama || '-').replace(/"/g, '""')}"`,
-        `"${j.siswaTidakHadirKet || '-'}"`,
-        j.siswaTidakHadirJml || 0,
+        `"${isNeutralNonKbmSituation(sitCode) ? sitCode : (j.siswaTidakHadirKet || '-')}"`,
+        isNeutralNonKbmSituation(sitCode) ? 0 : (j.siswaTidakHadirJml || 0),
         j.totalSiswa || 0,
         `"${j.paraf || 'Paraf'}"`,
         `"${(j.catatan || '-').replace(/"/g, '""')}"`
@@ -544,7 +699,81 @@ export const JurnalMengajarView: React.FC = () => {
           {/* ========================================================================= */}
           {activeSubTab === 'daftar-jurnal' && (
             <div className="space-y-5">
-          
+
+          {/* Deteksi Cepat Kelas Tugas Mandiri [TP] yang Belum Ada Presensi Siswa */}
+          {emptyTpMeetings.length > 0 && (
+            <div className="bg-teal-950/35 border border-teal-500/40 rounded-3xl p-4 sm:p-5 space-y-3 shadow-lg">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-start gap-2.5">
+                  <UserCheck className="w-4 h-4 text-teal-400 shrink-0 mt-0.5" />
+                  <div>
+                    <h4 className="text-xs font-extrabold text-teal-200">
+                      Ada {emptyTpMeetings.length} Jurnal Tugas Mandiri [TP] yang Belum Memiliki Presensi Siswa
+                    </h4>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      Rekap cepat <strong>Mode A</strong> mengisi <strong>Hadir (H)</strong> sekelas + atur pengecualian <strong>S/I/A</strong> agar tidak tampil kosong.
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {emptyTpMeetings.slice(0, 6).map(item => {
+                  const key = `${item.date}_${item.kelas}`;
+                  const isBusy = quickFillingTpKey === key;
+                  return (
+                    <div
+                      key={key}
+                      className="bg-slate-950/80 border border-slate-800 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="px-1.5 py-0.5 rounded bg-teal-500/20 text-teal-300 border border-teal-500/35 font-mono font-black text-[10px]">
+                            TP
+                          </span>
+                          <span className="font-bold text-white">Kelas {item.kelas}</span>
+                          <span className="text-slate-400 font-mono text-[10.5px]">{item.formattedDate}</span>
+                        </div>
+                        <p className="text-[10.5px] text-slate-400 truncate mt-0.5">{item.materi}</p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            setQuickFillingTpKey(key);
+                            try {
+                              await fillClassAttendanceForTp({
+                                date: item.date,
+                                targetClasses: [item.kelas],
+                                defaultStatus: 'Hadir',
+                                note: 'Tugas Mandiri / Guru Piket (TP)',
+                                time: normalizeDefaultJamMasuk(settings?.jamMasuk),
+                                overwriteExisting: false,
+                                syncJournals: true
+                              });
+                            } finally {
+                              setQuickFillingTpKey(null);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-black text-[10.5px] cursor-pointer transition-colors"
+                        >
+                          {isBusy ? 'Mengisi...' : 'Isi Hadir (H)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTpModalTarget(item)}
+                          className="px-2.5 py-1.5 rounded-lg bg-teal-500/20 hover:bg-teal-500/30 text-teal-200 border border-teal-500/40 font-bold text-[10.5px] cursor-pointer transition-colors"
+                        >
+                          Atur S/I/A
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Class Selection Grid Model for Fast 1-Click Access */}
           <div className="bg-slate-900 border border-slate-800 p-4 sm:p-5 rounded-3xl space-y-3 shadow-lg">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
@@ -621,21 +850,38 @@ export const JurnalMengajarView: React.FC = () => {
           </div>
 
           {/* Filter & Search Toolbar */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {/* Search Input */}
-            <div className="relative sm:col-span-1">
+            <div className="relative">
               <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Cari materi, mapel, catatan..."
+                placeholder="Cari materi, mapel, kode KS/DL..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full bg-slate-900 border border-slate-800 pl-10 pr-4 py-2.5 rounded-2xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
               />
             </div>
 
+            {/* Filter Situasi Pertemuan */}
+            <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-2xl">
+              <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
+              <select
+                value={situationFilter}
+                onChange={(e) => setSituationFilter(e.target.value as 'SEMUA' | MeetingSituationCode)}
+                className="w-full bg-transparent text-xs text-white font-semibold focus:outline-none cursor-pointer"
+              >
+                <option value="SEMUA" className="bg-slate-900">Semua Situasi Pertemuan</option>
+                <option value="NORMAL" className="bg-slate-900">KBM Normal</option>
+                <option value="KS" className="bg-slate-900">[KS] Kegiatan Sekolah</option>
+                <option value="DL" className="bg-slate-900">[DL] Guru Dinas Luar</option>
+                <option value="TP" className="bg-slate-900">[TP] Piket / Tugas Mandiri</option>
+                <option value="LB" className="bg-slate-900">[LB] Hari Libur / Cuti</option>
+              </select>
+            </div>
+
             {/* Filter Bulan */}
-            <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-2xl sm:col-span-1">
+            <div className="flex items-center gap-2 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-2xl">
               <Calendar className="w-4 h-4 text-emerald-400 shrink-0" />
               <input
                 type="month"
@@ -655,7 +901,7 @@ export const JurnalMengajarView: React.FC = () => {
             </div>
 
             {/* Teacher Info Card */}
-            <div className="bg-slate-900 border border-slate-800 px-4 py-2 rounded-2xl flex items-center justify-between sm:col-span-1">
+            <div className="bg-slate-900 border border-slate-800 px-4 py-2 rounded-2xl flex items-center justify-between">
               <div className="truncate">
                 <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Guru Pengajar</p>
                 <p className="text-xs font-bold text-emerald-400 truncate">{settings.namaGuru || 'Puput Eka Bajuri, S. Pd'}</p>
@@ -715,7 +961,9 @@ export const JurnalMengajarView: React.FC = () => {
                       const cleanD = cleanDateFormat(j.date);
                       const cleanC = (j.kelas || '').trim().toLowerCase();
                       const attCountForJournal = attendance.filter(a => cleanDateFormat(a.date) === cleanD && a.class && a.class.trim().toLowerCase() === cleanC).length;
-                      const isNonKbmRow = (j.materi && (j.materi.toLowerCase().includes('libur') || j.materi.toLowerCase().includes('tidak ada kbm') || j.materi.toLowerCase().includes('non-kbm'))) || (j.catatan && (j.catatan.toLowerCase().includes('tidak ada kbm') || j.catatan.toLowerCase().includes('libur')));
+                      const sitCode = resolveJournalSituation(j);
+                      const sitMeta = MEETING_SITUATION_META[sitCode];
+                      const isNonKbmRow = isNeutralNonKbmSituation(sitCode);
 
                       return (
                         <tr key={j.id} className="hover:bg-slate-800/40 transition-colors">
@@ -729,17 +977,28 @@ export const JurnalMengajarView: React.FC = () => {
                           </td>
 
                           <td className="py-3 px-4">
-                            <span className="inline-block bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-bold px-2 py-0.5 rounded-md text-[11px]">
-                              {j.kelas}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="inline-block bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-bold px-2 py-0.5 rounded-md text-[11px]">
+                                {j.kelas}
+                              </span>
+                              {isSpecialSituation(sitCode) && (
+                                <span
+                                  className={`inline-block font-mono font-black px-1.5 py-0.5 rounded-md border text-[10px] ${sitMeta.badgeClass}`}
+                                  title={sitMeta.label}
+                                >
+                                  {sitCode}
+                                </span>
+                              )}
+                            </div>
                             <div className="text-[11px] text-slate-400 font-medium mt-0.5">{j.mapel}</div>
                           </td>
 
                           <td className="py-3 px-4">
                             <p className="font-semibold text-slate-100 line-clamp-2">{j.materi}</p>
-                            {isNonKbmRow && (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-300 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.2 rounded mt-1">
-                                Agenda Non-KBM / Libur
+                            {isSpecialSituation(sitCode) && (
+                              <span className={`inline-flex items-center gap-1 text-[10px] font-bold border px-1.5 py-0.5 rounded mt-1 ${sitMeta.badgeClass}`}>
+                                <span className="font-mono font-black">[{sitCode}]</span>
+                                <span>{sitMeta.label}</span>
                               </span>
                             )}
                           </td>
@@ -752,7 +1011,15 @@ export const JurnalMengajarView: React.FC = () => {
 
                           <td className="py-3 px-4">
                             <div className="text-[11px]">
-                              {j.siswaTidakHadirJml && j.siswaTidakHadirJml > 0 ? (
+                              {isNonKbmRow ? (
+                                <div className="space-y-0.5">
+                                  <span className={`inline-flex items-center gap-1 font-bold border px-2 py-0.5 rounded-md text-[10px] ${sitMeta.badgeClass}`}>
+                                    <span className="font-mono font-black">{sitCode}</span>
+                                    <span>• Netral (Non-KBM)</span>
+                                  </span>
+                                  <div className="text-[10px] text-slate-500">Tidak memotong % kehadiran</div>
+                                </div>
+                              ) : j.siswaTidakHadirJml && j.siswaTidakHadirJml > 0 ? (
                                 <div>
                                   <span className="font-bold text-amber-400 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded text-[10px] mr-1">
                                     {j.siswaTidakHadirKet || `${j.siswaTidakHadirJml} orang`}
@@ -762,7 +1029,7 @@ export const JurnalMengajarView: React.FC = () => {
                                   </div>
                                 </div>
                               ) : (
-                                <span className="text-emerald-400 font-medium text-[11px]">✓ Nihil (Hadir Semua / Libur)</span>
+                                <span className="text-emerald-400 font-medium text-[11px]">✓ Nihil (Hadir Semua)</span>
                               )}
 
                               {attCountForJournal > 0 && isNonKbmRow && (
@@ -777,7 +1044,7 @@ export const JurnalMengajarView: React.FC = () => {
                                     });
                                   }}
                                   className="mt-1.5 text-[10px] bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 px-2 py-0.5 rounded-md font-bold flex items-center gap-1 cursor-pointer transition-all"
-                                  title="Kosongkan log presensi siswa pada tanggal ini"
+                                  title="Kosongkan log presensi siswa pada tanggal Non-KBM ini"
                                 >
                                   <Trash2 className="w-2.5 h-2.5" />
                                   <span>Kosongkan {attCountForJournal} Presensi</span>
@@ -912,14 +1179,14 @@ export const JurnalMengajarView: React.FC = () => {
           </div>
 
           <form onSubmit={handleSaveForm} className="space-y-5">
-            {/* Quick Skenario / Kondisi Khusus Selector Bar */}
-            <div className="bg-slate-950/90 border border-slate-800 p-4 rounded-2xl space-y-2.5 shadow-sm">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 border-b border-slate-850 pb-2">
-                <div className="flex items-center gap-2">
+            {/* Status Situasi Pertemuan Selector (NORMAL / KS / DL / TP / LB) */}
+            <div className="bg-slate-950/90 border border-slate-800 p-4 rounded-2xl space-y-3 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 border-b border-slate-800 pb-2.5">
+                <div className="flex items-center gap-2 flex-wrap">
                   <Sparkles className="w-4 h-4 text-emerald-400" />
-                  <span className="text-xs font-black text-white">Template Cepat Kondisi Khusus / Pembelajaran Tidak Efektif</span>
-                  <span className="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px] font-bold px-2 py-0.2 rounded-full">
-                    4 Skenario
+                  <span className="text-xs font-black text-white">Status Situasi Pertemuan & Simbol Penanda</span>
+                  <span className="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full">
+                    KS • DL • TP • LB
                   </span>
                 </div>
                 <button
@@ -928,45 +1195,79 @@ export const JurnalMengajarView: React.FC = () => {
                   className="text-[11px] text-indigo-400 hover:text-indigo-300 font-bold flex items-center gap-1 cursor-pointer transition-colors"
                 >
                   <HelpCircle className="w-3.5 h-3.5" />
-                  <span>Buka Panduan Presensi & Jurnal</span>
+                  <span>Panduan Simbol</span>
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                {SPECIAL_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => handleApplyPreset(preset)}
-                    className="p-3 rounded-xl bg-slate-900 hover:bg-slate-800/90 border border-slate-800 hover:border-emerald-500/50 text-left transition-all cursor-pointer group flex flex-col justify-between gap-2 shadow-xs"
-                    title={`Terapkan ${preset.title}`}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span className="text-xl">{preset.icon}</span>
-                      <div className="truncate">
-                        <span className="text-xs font-bold text-slate-200 group-hover:text-emerald-300 block truncate">
-                          {preset.shortTitle}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                {(['NORMAL', ...SPECIAL_SITUATION_CODES] as MeetingSituationCode[]).map(code => {
+                  const meta = MEETING_SITUATION_META[code];
+                  const isActive = formSituation === code;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => handleSelectSituation(code, true)}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+                        isActive
+                          ? `${meta.badgeClass} ring-2 ring-white/20 shadow-md`
+                          : 'bg-slate-900 hover:bg-slate-800/90 border-slate-800 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`font-mono font-black text-xs px-2 py-0.5 rounded-md border ${
+                          isActive ? 'bg-slate-950/50 border-current' : meta.badgeClass
+                        }`}>
+                          {meta.shortLabel}
                         </span>
-                        <span className="text-[10px] text-slate-400 truncate block">
-                          Kondisi {preset.scenarioNumber}
-                        </span>
+                        {isActive && <Check className="w-3.5 h-3.5 stroke-[3]" />}
                       </div>
-                    </div>
-                    <div className="flex items-center justify-between pt-1 border-t border-slate-800/80 text-[10px]">
-                      <span className={`px-1.5 py-0.2 rounded font-semibold ${
-                        preset.presensiStatus === 'empty'
-                          ? 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
-                          : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                      }`}>
-                        {preset.presensiStatus === 'empty' ? 'Presensi Kosong' : 'Presensi Diisi'}
-                      </span>
-                      <span className="text-emerald-400 font-bold group-hover:underline flex items-center gap-0.5">
-                        Terapkan →
-                      </span>
-                    </div>
-                  </button>
-                ))}
+                      <div>
+                        <div className="text-xs font-bold leading-snug">{meta.label}</div>
+                        <div className="text-[10px] opacity-80 mt-0.5">
+                          {meta.isNeutralNonKbm ? 'Presensi Netral' : 'Presensi Aktif'}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
+
+              {/* Info Dampak Situasi Terpilih + Opsi Terapkan Semua Kelas */}
+              {isSpecialSituation(formSituation) && (
+                <div className={`p-3 rounded-xl border text-[11px] space-y-2 ${MEETING_SITUATION_META[formSituation].badgeClass}`}>
+                  <div className="flex items-start gap-2">
+                    <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div>
+                      <strong>[{formSituation}] {MEETING_SITUATION_META[formSituation].label}:</strong>{' '}
+                      <span>{MEETING_SITUATION_META[formSituation].description}</span>
+                    </div>
+                  </div>
+                  {!editingJournal && availableClasses.length > 1 && (
+                    <label className="flex items-center gap-2 pt-2 border-t border-current/20 cursor-pointer select-none font-bold text-white">
+                      <input
+                        type="checkbox"
+                        checked={applyToAllClasses}
+                        onChange={(e) => setApplyToAllClasses(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer"
+                      />
+                      <span>
+                        Terapkan simbol [{formSituation}] ini sekaligus ke seluruh {availableClasses.length} kelas pada tanggal {formDate}
+                      </span>
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {/* Panel Mode A: Rekap Cepat Presensi Sekelas saat memilih TP */}
+              {formSituation === 'TP' && (
+                <TpModeAEmbeddedPanel
+                  date={formDate}
+                  targetClasses={!editingJournal && applyToAllClasses ? availableClasses : (formKelas ? [formKelas] : [])}
+                  value={tpModeA}
+                  onChange={setTpModeA}
+                />
+              )}
             </div>
 
             {/* Conditional Auto-fill from Schedule Section: ONLY SHOWN IF THERE ARE SCHEDULED TEACHING HOURS */}
@@ -1378,7 +1679,7 @@ export const JurnalMengajarView: React.FC = () => {
             <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
               <button
                 type="button"
-                onClick={() => setActiveSubTab('Jurnal', 'daftar-jurnal')}
+                onClick={() => setActiveSubTab('Jurnal Mengajar', 'daftar-jurnal')}
                 className="px-4 py-2.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 Batal
@@ -1389,7 +1690,13 @@ export const JurnalMengajarView: React.FC = () => {
                 className="px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shadow-lg shadow-emerald-500/20 transition-all cursor-pointer flex items-center gap-1.5"
               >
                 <Save className="w-4 h-4" />
-                <span>{editingJournal ? 'Simpan Perubahan' : 'Simpan Jurnal Mengajar'}</span>
+                <span>
+                  {editingJournal
+                    ? 'Simpan Perubahan'
+                    : applyToAllClasses
+                      ? `Simpan [${formSituation}] ke Semua Kelas (${availableClasses.length})`
+                      : 'Simpan Jurnal Mengajar'}
+                </span>
               </button>
             </div>
 
@@ -1560,16 +1867,43 @@ export const JurnalMengajarView: React.FC = () => {
                     const item = printJournals[idx];
                     if (item) {
                       const dayInfo = formatIndonesianDayAndDate(item.date);
+                      const sitCode = resolveJournalSituation(item);
+                      const isSpecial = isSpecialSituation(sitCode);
+                      const isNeutral = isNeutralNonKbmSituation(sitCode);
                       return (
                         <tr key={item.id || idx} className="border-b border-black h-7">
                           <td className="border border-black font-mono font-bold">{idx + 1}</td>
                           <td className="border border-black text-left px-1.5">{dayInfo.day}, {dayInfo.formattedDate}</td>
                           <td className="border border-black text-left px-1.5">{item.mapel} {printClassFilter === 'Semua Kelas' ? `(${item.kelas})` : ''}</td>
-                          <td className="border border-black text-left px-1.5 font-sans leading-tight">{item.materi}</td>
+                          <td className="border border-black text-left px-1.5 font-sans leading-tight">
+                            {isSpecial && (
+                              <span
+                                style={{
+                                  display: 'inline-block',
+                                  fontFamily: 'monospace',
+                                  fontWeight: 'bold',
+                                  fontSize: '8.5px',
+                                  padding: '0px 4px',
+                                  marginRight: '4px',
+                                  border: `1px solid ${MEETING_SITUATION_META[sitCode].printBorder}`,
+                                  backgroundColor: MEETING_SITUATION_META[sitCode].printBg,
+                                  color: MEETING_SITUATION_META[sitCode].printColor,
+                                  borderRadius: '3px'
+                                }}
+                              >
+                                {sitCode}
+                              </span>
+                            )}
+                            {item.materi}
+                          </td>
                           <td className="border border-black text-left px-1.5">{item.metode}</td>
-                          <td className="border border-black text-left px-1 text-[9px]">{item.siswaTidakHadirNama || '-'}</td>
-                          <td className="border border-black font-mono text-[9px]">{item.siswaTidakHadirKet || '-'}</td>
-                          <td className="border border-black font-mono">{item.siswaTidakHadirJml || 0}</td>
+                          <td className="border border-black text-left px-1 text-[9px]">
+                            {isNeutral ? `${sitCode} (${MEETING_SITUATION_META[sitCode].label})` : (item.siswaTidakHadirNama || '-')}
+                          </td>
+                          <td className="border border-black font-mono font-bold text-[9px]">
+                            {isNeutral ? sitCode : (item.siswaTidakHadirKet || '-')}
+                          </td>
+                          <td className="border border-black font-mono">{isNeutral ? '-' : (item.siswaTidakHadirJml || 0)}</td>
                           <td className="border border-black font-mono">{item.totalSiswa || '-'}</td>
                           <td className="border border-black italic text-[9px]">{item.paraf || 'Paraf'}</td>
                           <td className="border border-black text-left px-1 text-[9px] italic">{item.catatan || '-'}</td>
@@ -1595,6 +1929,26 @@ export const JurnalMengajarView: React.FC = () => {
                   })}
                 </tbody>
               </table>
+
+              {/* Automatic Symbol Legend Footnote when special situations exist */}
+              {printJournals.some(j => isSpecialSituation(resolveJournalSituation(j))) && (
+                <div
+                  style={{
+                    marginTop: '8px',
+                    padding: '6px 8px',
+                    border: '1px dashed #64748b',
+                    fontSize: '9px',
+                    textAlign: 'left',
+                    backgroundColor: '#f8fafc'
+                  }}
+                >
+                  <strong>Keterangan Simbol Situasi Pertemuan:</strong>{' '}
+                  <strong>KS</strong> = Kegiatan Sekolah (Non-KBM, netral) |{' '}
+                  <strong>DL</strong> = Guru Dinas Luar / Rapat (Non-KBM, netral) |{' '}
+                  <strong>TP</strong> = Dinas Luar + Guru Piket / Tugas Mandiri (Presensi aktif) |{' '}
+                  <strong>LB</strong> = Hari Libur / Tanggal Merah (Non-KBM, netral).
+                </div>
+              )}
 
               {/* Footer Signatures */}
               <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', marginTop: '32px' }} className="signature-container mt-8 flex justify-between w-full">
@@ -1725,6 +2079,15 @@ export const JurnalMengajarView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Modal Mode A untuk Jurnal TP Tanpa Presensi */}
+      <TpModeAQuickFillModal
+        isOpen={Boolean(tpModalTarget)}
+        date={tpModalTarget?.date || today}
+        targetClasses={tpModalTarget ? [tpModalTarget.kelas] : []}
+        materi={tpModalTarget?.materi}
+        onClose={() => setTpModalTarget(null)}
+      />
 
     </div>
   );

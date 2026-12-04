@@ -260,6 +260,8 @@ export interface ClassGradeSheet {
   updatedAt?: string;
 }
 
+export type MeetingSituationCode = 'NORMAL' | 'KS' | 'DL' | 'TP' | 'LB';
+
 export interface TeachingJournal {
   id: string;
   date: string; // YYYY-MM-DD
@@ -269,11 +271,13 @@ export interface TeachingJournal {
   materi: string; // Pokok Bahasan KD / Judul Materi
   metode: string; // Jenis Kegiatan / Metode Pemb
   siswaTidakHadirNama?: string; // Nama siswa tidak hadir e.g. "Ahmad (Sakit), Budi (Alpa)"
-  siswaTidakHadirKet?: string; // Ket e.g. "S:1, A:1"
+  siswaTidakHadirKet?: string; // Ket e.g. "S:1, A:1" atau kode situasi "KS"/"DL"/"LB"
   siswaTidakHadirJml?: number; // Jumlah siswa tidak hadir
   totalSiswa?: number; // Jumlah total siswa di kelas / hadir
   paraf?: string; // Paraf / Status (e.g. "Paraf")
   catatan?: string; // Catatan
+  sessionSituation?: MeetingSituationCode; // 'NORMAL' | 'KS' | 'DL' | 'TP' | 'LB'
+  sessionSituationNote?: string; // Ringkasan keterangan situasi pertemuan khusus
   createdAt?: string;
 }
 

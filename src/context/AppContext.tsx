@@ -1,9 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useMemo } from 'react';
 import { useTheme } from './ThemeContext';
-import { Student, StudentStatus, AttendanceRecord, AppSettings, TabType, ToastNotification, AttendanceStatus, TeachingJournal, ThemeMode, ThemeAccent, ThemeFont, ThemeFontSize, ThemeContrastMode, ThemeFontWeight, AcademicYear, ClassGradeSheet, TeachingScheduleItem, Announcement, OfflineQueueItem, BiometricDeviceRecord, CloudAdminUser } from '../types';
+import { Student, StudentStatus, AttendanceRecord, AppSettings, TabType, ToastNotification, AttendanceStatus, TeachingJournal, MeetingSituationCode, ThemeMode, ThemeAccent, ThemeFont, ThemeFontSize, ThemeContrastMode, ThemeFontWeight, AcademicYear, ClassGradeSheet, TeachingScheduleItem, Announcement, OfflineQueueItem, BiometricDeviceRecord, CloudAdminUser } from '../types';
 import { INITIAL_STUDENTS, generateSampleAttendance, INITIAL_ACADEMIC_YEARS, INITIAL_TEACHING_SCHEDULES, INITIAL_ANNOUNCEMENTS } from '../utils/sampleData';
 import { audioFeedback } from '../utils/audio';
 import { cleanDateFormat, cleanTimeFormat, sortStudents, formatIndonesianDayAndDate, getCurrentDateInTimezone, getCurrentTimeInTimezone, formatTimeWithTimezone, getTimezoneIana } from '../utils/formatters';
+import { MEETING_SITUATION_META, isNeutralNonKbmSituation, normalizeDefaultJamMasuk, resolveJournalSituation } from '../utils/meetingDetector';
 import { applyThemeCustomColors } from '../utils/themeUtils';
 import {
   registerBiometricDevice,
@@ -119,6 +120,26 @@ interface AppContextType {
   addJournal: (newJournal: Omit<TeachingJournal, 'id'>) => TeachingJournal;
   updateJournal: (id: string, updatedFields: Partial<TeachingJournal>) => void;
   deleteJournal: (id: string) => void;
+  markClassMeetingSituation: (params: {
+    date: string;
+    targetClasses: string[];
+    situationCode: MeetingSituationCode;
+    title?: string;
+    metode?: string;
+    note?: string;
+    mapel?: string;
+    clearExistingAttendance?: boolean;
+  }) => Promise<{ success: boolean; createdCount: number; updatedCount: number; clearedAttendanceCount: number; message: string }>;
+  fillClassAttendanceForTp: (params: {
+    date: string;
+    targetClasses: string[];
+    defaultStatus?: AttendanceStatus;
+    exceptions?: Record<string, AttendanceStatus>;
+    note?: string;
+    time?: string;
+    overwriteExisting?: boolean;
+    syncJournals?: boolean;
+  }) => Promise<{ success: boolean; createdCount: number; updatedCount: number; skippedCount: number; message: string }>;
   syncJournalAttendanceForClassAndDate: (targetDate: string, targetKelas: string, customAtt?: AttendanceRecord[], customStudents?: Student[]) => boolean;
   syncAllJournalsWithAttendance: () => number;
   teachingSchedules: TeachingScheduleItem[];
@@ -1987,6 +2008,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     let modified = false;
     const nextJournals = journals.map(j => {
       if (cleanDateFormat(j.date) === cleanDate && (j.kelas || '').trim().toLowerCase() === cleanClass) {
+        // Jangan timpa catatan presensi pada hari Non-KBM netral (KS, DL, LB)
+        if (isNeutralNonKbmSituation(resolveJournalSituation(j))) {
+          return j;
+        }
         if (
           j.siswaTidakHadirNama !== absenceData.siswaTidakHadirNama ||
           j.siswaTidakHadirKet !== absenceData.siswaTidakHadirKet ||
@@ -2017,6 +2042,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const syncAllJournalsWithAttendance = useCallback((): number => {
     let syncedCount = 0;
     const nextJournals = journals.map(j => {
+      // Lindungi jurnal Non-KBM netral (KS, DL, LB) agar tidak ditimpa status Alpa
+      if (isNeutralNonKbmSituation(resolveJournalSituation(j))) {
+        return j;
+      }
       const cleanDate = cleanDateFormat(j.date);
       const absenceData = computeAbsenceForClassAndDate(cleanDate, j.kelas, attendance, students);
       if (absenceData) {
@@ -2944,6 +2973,364 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     showToast('Jurnal mengajar berhasil dihapus.', 'info');
   }, [showToast]);
 
+  const markClassMeetingSituation = useCallback(async (params: {
+    date: string;
+    targetClasses: string[];
+    situationCode: MeetingSituationCode;
+    title?: string;
+    metode?: string;
+    note?: string;
+    mapel?: string;
+    clearExistingAttendance?: boolean;
+  }): Promise<{ success: boolean; createdCount: number; updatedCount: number; clearedAttendanceCount: number; message: string }> => {
+    const cleanDate = cleanDateFormat(params.date);
+    if (!cleanDate || cleanDate.length !== 10) {
+      const msg = 'Tanggal pertemuan tidak valid.';
+      showToast(msg, 'warning');
+      return { success: false, createdCount: 0, updatedCount: 0, clearedAttendanceCount: 0, message: msg };
+    }
+
+    const uniqueClasses = Array.from(new Set<string>(params.targetClasses.map(c => c.trim()).filter(Boolean)));
+    if (uniqueClasses.length === 0) {
+      const msg = 'Pilih minimal 1 kelas sasaran.';
+      showToast(msg, 'warning');
+      return { success: false, createdCount: 0, updatedCount: 0, clearedAttendanceCount: 0, message: msg };
+    }
+
+    const meta = MEETING_SITUATION_META[params.situationCode] || MEETING_SITUATION_META.NORMAL;
+    const isNeutral = isNeutralNonKbmSituation(params.situationCode);
+    const dayInfo = formatIndonesianDayAndDate(cleanDate);
+    const defaultMapel = (params.mapel || settings.mataPelajaran || 'Agenda Sekolah').trim().slice(0, 100);
+    const cleanTitle = (params.title || meta.defaultMateri || meta.label).trim().slice(0, 500);
+    const cleanMetode = (params.metode || meta.defaultMetode).trim().slice(0, 200);
+    const cleanNote = (params.note || meta.defaultCatatan).trim().slice(0, 1000);
+    const cleanSituationNote = (params.note || params.title || meta.label).trim().slice(0, 500);
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    const nextJournals = [...journals];
+    const firestoreDocsToWrite: Array<{ id: string; data: TeachingJournal; isUpdate: boolean }> = [];
+
+    uniqueClasses.forEach((cls, idx) => {
+      const normalizedCls = cls.toLowerCase();
+      const existingIdx = nextJournals.findIndex(
+        j => cleanDateFormat(j.date) === cleanDate && (j.kelas || '').trim().toLowerCase() === normalizedCls
+      );
+      const classStudentCount = students.filter(
+        s => (s.class || '').trim().toLowerCase() === normalizedCls && s.status !== 'Mutasi' && s.status !== 'Keluar'
+      ).length || 30;
+
+      if (existingIdx >= 0) {
+        const existing = nextJournals[existingIdx];
+        const updated: TeachingJournal = {
+          ...existing,
+          date: cleanDate,
+          day: dayInfo.day || existing.day,
+          materi: cleanTitle || existing.materi,
+          metode: cleanMetode || existing.metode,
+          catatan: cleanNote || existing.catatan,
+          sessionSituation: params.situationCode,
+          sessionSituationNote: cleanSituationNote,
+          totalSiswa: classStudentCount,
+          ...(isNeutral
+            ? {
+                siswaTidakHadirNama: '-',
+                siswaTidakHadirKet: params.situationCode,
+                siswaTidakHadirJml: 0
+              }
+            : {})
+        };
+        nextJournals[existingIdx] = updated;
+        firestoreDocsToWrite.push({ id: updated.id, data: updated, isUpdate: true });
+        updatedCount++;
+      } else {
+        const safeClsSlug = cls.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 24);
+        const docId = `jrn-sit-${cleanDate}-${safeClsSlug}-${Date.now().toString(36)}${idx}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+        const absenceData = !isNeutral ? computeAbsenceForClassAndDate(cleanDate, cls, attendance, students) : null;
+        const created: TeachingJournal = {
+          id: docId,
+          date: cleanDate,
+          day: dayInfo.day || '',
+          kelas: cls.slice(0, 50),
+          mapel: defaultMapel,
+          materi: cleanTitle,
+          metode: cleanMetode,
+          siswaTidakHadirNama: isNeutral ? '-' : (absenceData?.siswaTidakHadirNama || '-'),
+          siswaTidakHadirKet: isNeutral ? params.situationCode : (absenceData?.siswaTidakHadirKet || '-'),
+          siswaTidakHadirJml: isNeutral ? 0 : (absenceData?.siswaTidakHadirJml || 0),
+          totalSiswa: absenceData?.totalSiswa || classStudentCount,
+          paraf: 'Paraf',
+          catatan: cleanNote,
+          sessionSituation: params.situationCode,
+          sessionSituationNote: cleanSituationNote,
+          createdAt: new Date().toISOString()
+        };
+        nextJournals.unshift(created);
+        firestoreDocsToWrite.push({ id: created.id, data: created, isUpdate: false });
+        createdCount++;
+      }
+    });
+
+    setJournals(nextJournals);
+    try {
+      localStorage.setItem('qr_presensi_journals', JSON.stringify(nextJournals));
+    } catch (e) {}
+
+    // Persist journals via chunked batch
+    await executeChunkedBatch(
+      firestoreDocsToWrite,
+      (batch, item) => {
+        const ref = doc(db, 'journals', item.id);
+        batch.set(ref, sanitizeForFirestore(item.data), { merge: true });
+      },
+      30,
+      'journals/situation-batch'
+    );
+
+    // Opsional bersihkan presensi siswa yang terlanjur tercatat pada hari Non-KBM netral (KS/DL/LB)
+    let clearedAttendanceCount = 0;
+    if (isNeutral && params.clearExistingAttendance) {
+      const targetClassSet = new Set(uniqueClasses.map(c => c.toLowerCase()));
+      const matchingAtts = attendance.filter(
+        a => cleanDateFormat(a.date) === cleanDate && targetClassSet.has((a.class || '').trim().toLowerCase())
+      );
+      if (matchingAtts.length > 0) {
+        clearedAttendanceCount = matchingAtts.length;
+        const removeIds = new Set(matchingAtts.map(a => a.id));
+        const remainingAtt = attendance.filter(a => !removeIds.has(a.id));
+        setAttendance(remainingAtt);
+        try {
+          localStorage.setItem('qr_presensi_attendance', JSON.stringify(remainingAtt));
+        } catch (e) {}
+
+        await executeChunkedBatch<AttendanceRecord>(
+          matchingAtts,
+          (batch, attItem) => {
+            batch.delete(doc(db, 'attendance', attItem.id));
+          },
+          30,
+          'attendance/clear-nonkbm-batch'
+        );
+      }
+    }
+
+    const scopeText = uniqueClasses.length === 1 ? `Kelas ${uniqueClasses[0]}` : `${uniqueClasses.length} kelas`;
+    const clearText = clearedAttendanceCount > 0 ? ` (${clearedAttendanceCount} log presensi dikosongkan)` : '';
+    const msg = `Situasi [${params.situationCode}] ${meta.label} diterapkan pada ${dayInfo.day}, ${dayInfo.formattedDate} untuk ${scopeText}${clearText}.`;
+    showToast(msg, 'success');
+
+    return { success: true, createdCount, updatedCount, clearedAttendanceCount, message: msg };
+  }, [journals, attendance, students, settings.mataPelajaran, computeAbsenceForClassAndDate, showToast]);
+
+  const fillClassAttendanceForTp = useCallback(async (params: {
+    date: string;
+    targetClasses: string[];
+    defaultStatus?: AttendanceStatus;
+    exceptions?: Record<string, AttendanceStatus>;
+    note?: string;
+    time?: string;
+    overwriteExisting?: boolean;
+    syncJournals?: boolean;
+  }): Promise<{ success: boolean; createdCount: number; updatedCount: number; skippedCount: number; message: string }> => {
+    const cleanDate = cleanDateFormat(params.date);
+    if (!cleanDate || cleanDate.length !== 10) {
+      const msg = 'Tanggal pertemuan tidak valid.';
+      showToast(msg, 'warning');
+      return { success: false, createdCount: 0, updatedCount: 0, skippedCount: 0, message: msg };
+    }
+
+    const uniqueClasses = Array.from(new Set<string>(params.targetClasses.map(c => c.trim()).filter(Boolean)));
+    if (uniqueClasses.length === 0) {
+      const msg = 'Pilih minimal 1 kelas sasaran untuk rekap presensi TP.';
+      showToast(msg, 'warning');
+      return { success: false, createdCount: 0, updatedCount: 0, skippedCount: 0, message: msg };
+    }
+
+    const targetClassSet = new Set(uniqueClasses.map(c => c.toLowerCase()));
+    const targetStudents = students.filter(
+      s => s.class && targetClassSet.has(s.class.trim().toLowerCase()) && s.status !== 'Mutasi' && s.status !== 'Keluar'
+    );
+
+    if (targetStudents.length === 0) {
+      const msg = 'Tidak ditemukan siswa aktif pada kelas sasaran.';
+      showToast(msg, 'warning');
+      return { success: false, createdCount: 0, updatedCount: 0, skippedCount: 0, message: msg };
+    }
+
+    const defaultStatus: AttendanceStatus = params.defaultStatus || 'Hadir';
+    const exceptions = params.exceptions || {};
+    const overwriteExisting = Boolean(params.overwriteExisting);
+    const shouldSyncJournals = params.syncJournals !== false;
+    const cleanTime = cleanTimeFormat(params.time || normalizeDefaultJamMasuk(settings.jamMasuk)).slice(0, 20);
+    const baseNote = (params.note || 'Tugas Mandiri / Guru Piket (TP)').trim().slice(0, 500);
+
+    const existingMap = new Map<string, number>();
+    attendance.forEach((a, idx) => {
+      if (cleanDateFormat(a.date) !== cleanDate) return;
+      if (a.studentId) existingMap.set(`id:${a.studentId}`, idx);
+      if (a.nisn) existingMap.set(`nisn:${a.nisn}`, idx);
+    });
+
+    const nextAttendance = [...attendance];
+    const recordsToWrite: AttendanceRecord[] = [];
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+
+    targetStudents.forEach((st, idx) => {
+      const explicitException = exceptions[st.id];
+      const joinDate = st.effectiveJoinDate ? cleanDateFormat(st.effectiveJoinDate) : '';
+      if (joinDate && cleanDate < joinDate && !explicitException) {
+        skippedCount++;
+        return;
+      }
+
+      const desiredStatus: AttendanceStatus = explicitException || defaultStatus;
+      const recordNote = explicitException
+        ? `${baseNote} (${explicitException})`.slice(0, 500)
+        : baseNote;
+
+      const existingIdx =
+        existingMap.get(`id:${st.id}`) ??
+        (st.nisn ? existingMap.get(`nisn:${st.nisn}`) : undefined);
+
+      if (existingIdx !== undefined) {
+        const existingRec = nextAttendance[existingIdx];
+        if (!overwriteExisting && !explicitException) {
+          skippedCount++;
+          return;
+        }
+        if (existingRec.status === desiredStatus && (existingRec.note || '') === recordNote) {
+          skippedCount++;
+          return;
+        }
+        const updatedRec: AttendanceRecord = {
+          ...existingRec,
+          date: cleanDate,
+          time: existingRec.time || cleanTime,
+          status: desiredStatus,
+          method: 'Manual',
+          note: recordNote,
+          isOfflineQueued: !isOnline ? true : existingRec.isOfflineQueued
+        };
+        nextAttendance[existingIdx] = updatedRec;
+        recordsToWrite.push(updatedRec);
+        updatedCount++;
+      } else {
+        const safeStId = (st.id || st.nisn || `st${idx}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36);
+        const recId = `att-tp-${cleanDate}-${safeStId}-${Date.now().toString(36)}${idx}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+        const newRec: AttendanceRecord = {
+          id: recId,
+          studentId: (st.id || st.nisn).slice(0, 128),
+          studentName: (st.name || 'Siswa').slice(0, 150),
+          nisn: (st.nisn || '').slice(0, 50),
+          class: (st.class || '').slice(0, 50),
+          date: cleanDate,
+          time: cleanTime,
+          status: desiredStatus,
+          method: 'Manual',
+          note: recordNote,
+          isOfflineQueued: !isOnline ? true : undefined
+        };
+        nextAttendance.unshift(newRec);
+        recordsToWrite.push(newRec);
+        createdCount++;
+      }
+    });
+
+    if (recordsToWrite.length === 0) {
+      const msg = 'Seluruh siswa pada kelas & tanggal tersebut sudah memiliki catatan presensi.';
+      showToast(msg, 'info');
+      return { success: true, createdCount: 0, updatedCount: 0, skippedCount, message: msg };
+    }
+
+    setAttendance(nextAttendance);
+    try {
+      localStorage.setItem('qr_presensi_attendance', JSON.stringify(nextAttendance));
+    } catch (e) {}
+
+    if (!isOnline) {
+      const nowIso = new Date().toISOString();
+      const newQueueItems: OfflineQueueItem[] = recordsToWrite.map((rec, idx) => ({
+        id: `queue-${rec.id}-${Date.now()}-${idx}`,
+        record: rec,
+        queuedAt: nowIso,
+        retryCount: 0,
+        status: 'pending',
+        source: 'Manual'
+      }));
+      const writtenIds = new Set(recordsToWrite.map(r => r.id));
+      setOfflineQueue(prev => [...newQueueItems, ...prev.filter(q => !writtenIds.has(q.record.id))]);
+    } else {
+      await executeChunkedBatch<AttendanceRecord>(
+        recordsToWrite,
+        (batch, rec) => {
+          batch.set(doc(db, 'attendance', rec.id), sanitizeForFirestore(rec), { merge: true });
+        },
+        30,
+        'attendance/tp-batch'
+      );
+
+      if (settings.spreadsheetUrl) {
+        recordsToWrite.forEach(rec => {
+          syncRecordToSheets(rec);
+        });
+      }
+    }
+
+    // Sinkronkan rekap ketidakhadiran di Jurnal Mengajar kelas terdampak (aman terhadap update state beruntun)
+    if (shouldSyncJournals) {
+      const journalPatches: Array<{ id: string; patch: Partial<TeachingJournal> }> = [];
+      setJournals(prevJournals => {
+        let changed = false;
+        const nextJournals = prevJournals.map(j => {
+          const jDate = cleanDateFormat(j.date);
+          const jCls = (j.kelas || '').trim();
+          if (jDate !== cleanDate || !targetClassSet.has(jCls.toLowerCase())) return j;
+          if (isNeutralNonKbmSituation(resolveJournalSituation(j))) return j;
+
+          const absence = computeAbsenceForClassAndDate(cleanDate, jCls, nextAttendance, students);
+          const patch: Partial<TeachingJournal> = {
+            siswaTidakHadirNama: absence.siswaTidakHadirNama,
+            siswaTidakHadirKet: absence.siswaTidakHadirKet,
+            siswaTidakHadirJml: absence.siswaTidakHadirJml,
+            totalSiswa: absence.totalSiswa
+          };
+          changed = true;
+          journalPatches.push({ id: j.id, patch });
+          return { ...j, ...patch };
+        });
+
+        if (changed) {
+          try {
+            localStorage.setItem('qr_presensi_journals', JSON.stringify(nextJournals));
+          } catch (e) {}
+          return nextJournals;
+        }
+        return prevJournals;
+      });
+
+      if (isOnline && journalPatches.length > 0) {
+        await executeChunkedBatch(
+          journalPatches,
+          (batch, item) => {
+            batch.set(doc(db, 'journals', item.id), sanitizeForFirestore(item.patch), { merge: true });
+          },
+          30,
+          'journals/tp-sync-batch'
+        );
+      }
+    }
+
+    const exceptionCount = Object.keys(exceptions).length;
+    const scopeText = uniqueClasses.length === 1 ? `Kelas ${uniqueClasses[0]}` : `${uniqueClasses.length} kelas`;
+    const excText = exceptionCount > 0 ? ` (${exceptionCount} pengecualian S/I/A/T)` : '';
+    const msg = `Presensi Tugas Mandiri [TP] berhasil direkap untuk ${scopeText}: ${createdCount} baru, ${updatedCount} diperbarui${excText}.`;
+    showToast(msg, 'success');
+
+    return { success: true, createdCount, updatedCount, skippedCount, message: msg };
+  }, [attendance, students, settings.jamMasuk, settings.spreadsheetUrl, isOnline, computeAbsenceForClassAndDate, syncRecordToSheets, showToast]);
+
   const addTeachingSchedule = useCallback((item: Omit<TeachingScheduleItem, 'id'>): TeachingScheduleItem => {
     const newSchedule: TeachingScheduleItem = {
       ...item,
@@ -3648,6 +4035,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       addJournal,
       updateJournal,
       deleteJournal,
+      markClassMeetingSituation,
+      fillClassAttendanceForTp,
       syncJournalAttendanceForClassAndDate,
       syncAllJournalsWithAttendance,
       teachingSchedules,

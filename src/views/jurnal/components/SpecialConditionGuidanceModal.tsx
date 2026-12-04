@@ -1,22 +1,23 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { 
-  X, BookOpen, Calendar, HelpCircle, Check, Sparkles, 
-  AlertCircle, FileText, CheckCircle2, UserCheck, ShieldAlert, Award
+import { MeetingSituationCode } from '../../../types';
+import { MEETING_SITUATION_META } from '../../../utils/meetingDetector';
+import {
+  X, BookOpen, Sparkles, FileText
 } from 'lucide-react';
 
 export interface SpecialPreset {
   id: string;
   scenarioNumber: 1 | 2 | 3 | 4;
+  situationCode: MeetingSituationCode;
   title: string;
   shortTitle: string;
   badge: string;
   badgeColor: string;
-  icon: string;
   materiTemplate: string;
   metodeTemplate: string;
   catatanTemplate: string;
-  presensiStatus: 'empty' | 'normal' | 'optional';
+  presensiStatus: 'empty' | 'normal';
   presensiExplanation: string;
   jurnalExplanation: string;
   contohContoh: string[];
@@ -24,68 +25,68 @@ export interface SpecialPreset {
 
 export const SPECIAL_PRESETS: SpecialPreset[] = [
   {
-    id: 'kondisi-1-libur',
+    id: 'situasi-ks',
     scenarioNumber: 1,
-    title: 'Kondisi 1: Hari Libur Nasional / Cuti Bersama / Libur Semester',
+    situationCode: 'KS',
+    title: 'Kegiatan Sekolah Non-KBM (KS)',
+    shortTitle: 'Kegiatan Sekolah',
+    badge: 'KS • Kegiatan Sekolah',
+    badgeColor: MEETING_SITUATION_META.KS.badgeClass,
+    materiTemplate: 'Kegiatan Sekolah: [Nama Agenda, misal: Peringatan Hari Besar / Classmeeting / Lomba]',
+    metodeTemplate: 'Pendampingan siswa dalam agenda kegiatan bersama sekolah (Non-KBM)',
+    catatanTemplate: 'KBM reguler dialihkan ke kegiatan sekolah; presensi ditandai KS (netral).',
+    presensiStatus: 'empty',
+    presensiExplanation: 'Kolom presensi kelas otomatis diisi simbol KS (netral) dan TIDAK dihitung sebagai Alpa maupun mempengaruhi % kehadiran.',
+    jurnalExplanation: 'Catat nama kegiatan sekolah pada materi/agenda, otomatis berlabel [KS] dan tersinkron ke Rekap Matriks.',
+    contohContoh: ['Peringatan Hari Besar / Upacara', 'Classmeeting / Porseni', 'Lomba Antar Kelas', 'Gladi / Pelaksanaan ANBK']
+  },
+  {
+    id: 'situasi-dl',
+    scenarioNumber: 2,
+    situationCode: 'DL',
+    title: 'Guru Dinas Luar / Rapat Tanpa KBM (DL)',
+    shortTitle: 'Guru Dinas Luar',
+    badge: 'DL • Dinas Luar',
+    badgeColor: MEETING_SITUATION_META.DL.badgeClass,
+    materiTemplate: 'Guru Dinas Luar / Rapat Dinas: [Nama Kegiatan / Pelatihan / Surat Tugas]',
+    metodeTemplate: 'Tidak ada KBM tatap muka di kelas (Guru melaksanakan dinas luar / rapat)',
+    catatanTemplate: 'Guru melaksanakan tugas dinas luar/rapat; presensi kelas ditandai DL (netral).',
+    presensiStatus: 'empty',
+    presensiExplanation: 'Kolom presensi kelas otomatis diisi simbol DL (netral) sehingga siswa tidak dirugikan atau ditandai Alpa.',
+    jurnalExplanation: 'Catat nama kegiatan dinas luar/rapat dinas agar terdokumentasi rapi di Jurnal Mengajar & Rekap Cetak.',
+    contohContoh: ['Rapat Dinas / MGMP', 'Diklat / Bimtek / Workshop', 'Tugas Luar Sekolah (Surat Tugas)', 'Pendampingan Lomba Luar']
+  },
+  {
+    id: 'situasi-tp',
+    scenarioNumber: 3,
+    situationCode: 'TP',
+    title: 'Dinas Luar + Guru Piket / Tugas Mandiri (TP)',
+    shortTitle: 'Piket / Tugas Mandiri',
+    badge: 'TP • Piket / Tugas',
+    badgeColor: MEETING_SITUATION_META.TP.badgeClass,
+    materiTemplate: '[Nama Materi Pokok] (Penugasan Mandiri Terstruktur / Didampingi Guru Piket)',
+    metodeTemplate: 'Pemberian modul materi & penugasan terstruktur via LKS / LMS bersama Guru Piket',
+    catatanTemplate: 'Guru dinas luar; pembelajaran kelas tetap berjalan dengan tugas mandiri / guru piket (TP).',
+    presensiStatus: 'normal',
+    presensiExplanation: 'Presensi siswa TETAP AKTIF (H/T/S/I/A) dan dihitung normal ke % kehadiran; kolom pertemuan diberi lencana TP.',
+    jurnalExplanation: 'Catat pokok materi yang ditugaskan serta nama guru piket/metode pengumpulan tugas.',
+    contohContoh: ['Guru dinas luar dengan guru piket pengganti', 'Penugasan lembar kerja mandiri terstruktur', 'Pembelajaran daring / asinkron terpantau']
+  },
+  {
+    id: 'situasi-lb',
+    scenarioNumber: 4,
+    situationCode: 'LB',
+    title: 'Hari Libur Nasional / Cuti Bersama / Tanggal Merah (LB)',
     shortTitle: 'Hari Libur Resmi',
-    badge: 'Libur Nasional / Semester',
-    badgeColor: 'bg-rose-500/20 text-rose-300 border-rose-500/30',
-    icon: '🏖️',
+    badge: 'LB • Hari Libur',
+    badgeColor: MEETING_SITUATION_META.LB.badgeClass,
     materiTemplate: 'Hari Libur Nasional: [Nama Hari Libur / Cuti Bersama]',
     metodeTemplate: 'Tidak ada kegiatan KBM (Libur Resmi Sesuai Kalender Pendidikan)',
-    catatanTemplate: 'Sesuai SKB 3 Menteri / Kalender Pendidikan Resmi.',
+    catatanTemplate: 'Sesuai SKB / Kalender Pendidikan Resmi; presensi ditandai LB (netral).',
     presensiStatus: 'empty',
-    presensiExplanation: 'Presensi siswa DIKOSONGKAN (tidak diinput) agar persentase kehadiran siswa tidak bias/terganggu.',
-    jurnalExplanation: 'Catat nama hari libur resmi pada materi dan keterangan tidak ada KBM pada metode/catatan.',
-    contohContoh: ['Libur Hari Raya Idul Fitri', 'Libur Tahun Baru Masehi / Imlek / Nyepi', 'Cuti Bersama Hari Raya', 'Libur Akhir Semester Gasal/Genap']
-  },
-  {
-    id: 'kondisi-2-kegiatan',
-    scenarioNumber: 2,
-    title: 'Kondisi 2: Kegiatan Sekolah Non-KBM (Upacara/Classmeeting/Lomba/Peringatan)',
-    shortTitle: 'Kegiatan Sekolah (Non-KBM)',
-    badge: 'Agenda Sekolah Non-KBM',
-    badgeColor: 'bg-amber-500/20 text-amber-300 border-amber-500/30',
-    icon: '🎪',
-    materiTemplate: 'Kegiatan Sekolah: [Nama Agenda, misal: Peringatan Hari Besar / Classmeeting / Lomba]',
-    metodeTemplate: 'Pendampingan siswa dalam agenda kegiatan bersama sekolah di aula/lapangan',
-    catatanTemplate: 'KBM reguler di kelas ditiadakan dan dialihkan ke agenda kegiatan sekolah.',
-    presensiStatus: 'empty',
-    presensiExplanation: 'Presensi KBM di kelas DIKOSONGKAN karena pembelajaran reguler ditiadakan.',
-    jurnalExplanation: 'Isi Jurnal Mengajar dengan judul dan deskripsi agenda kegiatan yang diikuti siswa dan guru.',
-    contohContoh: ['Peringatan Hari Pahlawan / Hari Guru', 'Classmeeting Semester Gasal', 'Peringatan Maulid Nabi / Isra Miraj', 'Porseni / Lomba Antar Kelas / Gladi ANBK']
-  },
-  {
-    id: 'kondisi-3-asinkron',
-    scenarioNumber: 3,
-    title: 'Kondisi 3: Pembelajaran Mandiri / Daring Terencana (Asynchronous / Penugasan)',
-    shortTitle: 'Belajar Mandiri / Daring',
-    badge: 'Asynchronous / Tugas Mandiri',
-    badgeColor: 'bg-sky-500/20 text-sky-300 border-sky-500/30',
-    icon: '💻',
-    materiTemplate: '[Nama Materi Pokok] (Penugasan Mandiri Terstruktur / Asynchronous)',
-    metodeTemplate: 'Pemberian modul materi & penugasan terstruktur via LMS / Google Classroom / LKS',
-    catatanTemplate: 'Guru melaksanakan tugas dinas luar/rapat. Pemantauan dan presensi tugas siswa dilakukan secara daring.',
-    presensiStatus: 'normal',
-    presensiExplanation: 'Presensi diisi sesuai pengumpulan tugas / konfirmasi kehadiran daring siswa.',
-    jurnalExplanation: 'Catat pokok materi yang ditugaskan serta metode distribusi modul/tugas mandiri.',
-    contohContoh: ['Guru dinas luar / pelatihan / rapat dinas', 'Penugasan lembar kerja mandiri terstruktur', 'Pembelajaran daring karena cuaca ekstrem / renovasi']
-  },
-  {
-    id: 'kondisi-4-ujian',
-    scenarioNumber: 4,
-    title: 'Kondisi 4: Pekan Ujian / Asesmen Sumatif (STS / SAS / PAS / PAT)',
-    shortTitle: 'Pekan Ujian / Asesmen',
-    badge: 'Ujian / Asesmen Sumatif',
-    badgeColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
-    icon: '📝',
-    materiTemplate: 'Pelaksanaan Asesmen Sumatif / Ujian: [Nama Mapel]',
-    metodeTemplate: 'Pengawasan pelaksanaan ujian tulis / Asesmen Berbasis Komputer (CBT)',
-    catatanTemplate: 'Ujian berlangsung dengan tertib dan kondusif, seluruh peserta ujian terdata.',
-    presensiStatus: 'normal',
-    presensiExplanation: 'Presensi diisi sesuai kehadiran fisik siswa saat mengikuti ujian/asesmen di ruang kelas.',
-    jurnalExplanation: 'Catat judul asesmen/ujian, mata pelajaran yang diujikan, serta jalannya pengawasan.',
-    contohContoh: ['Sumatif Tengah Semester (STS)', 'Sumatif Akhir Semester (SAS / PAS)', 'Asesmen Akhir Tahun (PAT)', 'Try Out / Ujian Sekolah']
+    presensiExplanation: 'Kolom presensi kelas otomatis diisi simbol LB (netral) dan tidak mengurangi persentase kehadiran siswa.',
+    jurnalExplanation: 'Catat nama hari libur resmi agar alur pertemuan di jurnal dan matriks tetap runtut tanpa celah.',
+    contohContoh: ['Libur Hari Raya / Nasional', 'Cuti Bersama Resmi', 'Libur Awal/Akhir Semester', 'Libur Khusus Sekolah']
   }
 ];
 
@@ -122,23 +123,23 @@ export const SpecialConditionGuidanceModal: React.FC<SpecialConditionGuidanceMod
           {/* Header */}
           <div className="p-5 sm:p-6 border-b border-slate-800 flex items-start justify-between gap-4 bg-slate-950">
             <div className="flex items-center gap-3.5">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center font-bold text-xl shrink-0 shadow-inner">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center font-bold shrink-0 shadow-inner">
                 <BookOpen className="w-6 h-6" />
               </div>
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 font-mono">
-                    Panduan & Rekomendasi Resmi
+                    Panduan Simbol Situasi Pertemuan
                   </span>
-                  <span className="text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded-full">
-                    4 Kondisi Khusus
+                  <span className="text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded-full font-mono">
+                    KS • DL • TP • LB
                   </span>
                 </div>
                 <h3 className="text-lg font-black text-white mt-0.5">
-                  Panduan Pengisian Kehadiran & Jurnal Mengajar
+                  Panduan Pengisian Presensi & Jurnal Kondisi Khusus
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Pedoman praktis saat pembelajaran tidak efektif, hari libur, kegiatan sekolah non-KBM, atau penugasan mandiri.
+                  Satu pintu tersinkron antara Jurnal Mengajar, Log Presensi Siswa, Rekap Matriks, CSV, dan Cetak Resmi.
                 </p>
               </div>
             </div>
@@ -155,91 +156,65 @@ export const SpecialConditionGuidanceModal: React.FC<SpecialConditionGuidanceMod
 
           {/* Body Content */}
           <div className="p-5 sm:p-6 overflow-y-auto space-y-6 text-slate-300 text-xs">
-            
+
             {/* Quick Summary Table */}
             <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 space-y-3">
               <h4 className="text-xs font-black text-white flex items-center gap-2">
                 <FileText className="w-4 h-4 text-emerald-400" />
-                <span>Matriks Rekomendasi Pengisian Presensi & Jurnal</span>
+                <span>Daftar Kode Simbol & Dampak ke Persentase Kehadiran</span>
               </h4>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-[11px] border-collapse">
                   <thead>
                     <tr className="border-b border-slate-800 text-slate-400 font-bold uppercase tracking-wider text-[10px]">
-                      <th className="py-2 px-2.5">Kondisi / Skenario</th>
-                      <th className="py-2 px-2.5">Status Presensi Siswa</th>
-                      <th className="py-2 px-2.5">Isi Jurnal Mengajar</th>
+                      <th className="py-2 px-2.5 w-16 text-center">Simbol</th>
+                      <th className="py-2 px-2.5">Situasi Pertemuan</th>
+                      <th className="py-2 px-2.5">Dampak Presensi & %</th>
+                      <th className="py-2 px-2.5">Tampilan di Rekap & Jurnal</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 font-sans">
                     <tr className="hover:bg-slate-900/50">
-                      <td className="py-2.5 px-2.5 font-bold text-rose-300 flex items-center gap-1.5">
-                        <span>🏖️</span>
-                        <span>1. Libur Nasional / Semester</span>
+                      <td className="py-2.5 px-2.5 text-center">
+                        <span className={`inline-block font-mono font-black text-xs px-2 py-0.5 rounded-lg border ${MEETING_SITUATION_META.KS.badgeClass}`}>KS</span>
                       </td>
-                      <td className="py-2.5 px-2.5 font-semibold text-slate-300">
-                        <span className="bg-rose-500/20 text-rose-300 border border-rose-500/30 px-2 py-0.5 rounded-lg text-[10px] font-bold">
-                          Dikosongkan (Tidak Diisi)
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-2.5 text-slate-300">
-                        Tidak perlu diisi (atau catat keterangan Libur Resmi SKB)
-                      </td>
+                      <td className="py-2.5 px-2.5 font-bold text-cyan-300">Kegiatan Sekolah (Non-KBM)</td>
+                      <td className="py-2.5 px-2.5 text-slate-300">Netral (tidak dihitung ke %)</td>
+                      <td className="py-2.5 px-2.5 text-slate-400">Sel kelas berisi KS + catatan agenda di kaki tabel</td>
                     </tr>
-
                     <tr className="hover:bg-slate-900/50">
-                      <td className="py-2.5 px-2.5 font-bold text-amber-300 flex items-center gap-1.5">
-                        <span>🎪</span>
-                        <span>2. Kegiatan Sekolah Non-KBM</span>
+                      <td className="py-2.5 px-2.5 text-center">
+                        <span className={`inline-block font-mono font-black text-xs px-2 py-0.5 rounded-lg border ${MEETING_SITUATION_META.DL.badgeClass}`}>DL</span>
                       </td>
-                      <td className="py-2.5 px-2.5 font-semibold text-slate-300">
-                        <span className="bg-amber-500/20 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded-lg text-[10px] font-bold">
-                          Dikosongkan (Presensi Kosong)
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-2.5 text-slate-300">
-                        Isi Jurnal sesuai deskripsi agenda kegiatan sekolah yang berlangsung
-                      </td>
+                      <td className="py-2.5 px-2.5 font-bold text-orange-300">Guru Dinas Luar / Rapat (Non-KBM)</td>
+                      <td className="py-2.5 px-2.5 text-slate-300">Netral (tidak dihitung ke %)</td>
+                      <td className="py-2.5 px-2.5 text-slate-400">Sel kelas berisi DL + keterangan dinas luar</td>
                     </tr>
-
                     <tr className="hover:bg-slate-900/50">
-                      <td className="py-2.5 px-2.5 font-bold text-sky-300 flex items-center gap-1.5">
-                        <span>💻</span>
-                        <span>3. Tugas Mandiri / Daring (Asinkron)</span>
+                      <td className="py-2.5 px-2.5 text-center">
+                        <span className={`inline-block font-mono font-black text-xs px-2 py-0.5 rounded-lg border ${MEETING_SITUATION_META.TP.badgeClass}`}>TP</span>
                       </td>
-                      <td className="py-2.5 px-2.5 font-semibold text-slate-300">
-                        <span className="bg-sky-500/20 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded-lg text-[10px] font-bold">
-                          Diisi Berdasarkan Tugas / Respon
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-2.5 text-slate-300">
-                        Isi topik materi pokok + metode penugasan mandiri terstruktur via LMS
-                      </td>
+                      <td className="py-2.5 px-2.5 font-bold text-teal-300">Dinas Luar + Guru Piket / Tugas</td>
+                      <td className="py-2.5 px-2.5 text-emerald-300 font-semibold">Aktif (H/T/S/I/A dihitung normal)</td>
+                      <td className="py-2.5 px-2.5 text-slate-400">Header pertemuan berlabel P# • TP, sel tetap H/T/S/I/A</td>
                     </tr>
-
                     <tr className="hover:bg-slate-900/50">
-                      <td className="py-2.5 px-2.5 font-bold text-emerald-300 flex items-center gap-1.5">
-                        <span>📝</span>
-                        <span>4. Pekan Ujian / Asesmen Sumatif</span>
+                      <td className="py-2.5 px-2.5 text-center">
+                        <span className={`inline-block font-mono font-black text-xs px-2 py-0.5 rounded-lg border ${MEETING_SITUATION_META.LB.badgeClass}`}>LB</span>
                       </td>
-                      <td className="py-2.5 px-2.5 font-semibold text-slate-300">
-                        <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-lg text-[10px] font-bold">
-                          Diisi Sesuai Kehadiran Ujian
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-2.5 text-slate-300">
-                        Isi judul asesmen/ujian + keterangan pelaksanaan pengawasan ujian
-                      </td>
+                      <td className="py-2.5 px-2.5 font-bold text-slate-200">Hari Libur / Tanggal Merah</td>
+                      <td className="py-2.5 px-2.5 text-slate-300">Netral (tidak dihitung ke %)</td>
+                      <td className="py-2.5 px-2.5 text-slate-400">Sel kelas berisi LB + keterangan tanggal merah</td>
                     </tr>
                   </tbody>
                 </table>
               </div>
             </div>
 
-            {/* Detailed Cards for 4 Conditions */}
+            {/* Detailed Cards for 4 Situations */}
             <div className="space-y-4">
               <h4 className="text-xs font-black text-white uppercase tracking-wider font-mono">
-                Rincian Panduan & Template Langsung
+                Rincian Situasi & Template Cepat
               </h4>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -249,17 +224,17 @@ export const SpecialConditionGuidanceModal: React.FC<SpecialConditionGuidanceMod
                     className="bg-slate-950 border border-slate-800 hover:border-slate-700 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-4 transition-all shadow-sm"
                   >
                     <div className="space-y-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-2xl">{preset.icon}</span>
-                          <div>
-                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${preset.badgeColor}`}>
-                              {preset.badge}
-                            </span>
-                            <h5 className="text-sm font-black text-white mt-1">
-                              {preset.title}
-                            </h5>
-                          </div>
+                      <div className="flex items-start gap-3">
+                        <span className={`w-10 h-10 rounded-xl border font-mono font-black text-sm flex items-center justify-center shrink-0 ${preset.badgeColor}`}>
+                          {preset.situationCode}
+                        </span>
+                        <div>
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${preset.badgeColor}`}>
+                            {preset.badge}
+                          </span>
+                          <h5 className="text-sm font-black text-white mt-1">
+                            {preset.title}
+                          </h5>
                         </div>
                       </div>
 
@@ -275,11 +250,13 @@ export const SpecialConditionGuidanceModal: React.FC<SpecialConditionGuidanceMod
                       </div>
 
                       <div className="text-[11px] space-y-1">
-                        <span className="font-bold text-slate-400 block text-[10px] uppercase">Template Isi Jurnal:</span>
-                        <div className="bg-slate-900 p-2.5 rounded-lg border border-slate-800/80 font-mono text-[10.5px] space-y-1">
-                          <div><strong className="text-emerald-400">Materi:</strong> <span className="text-slate-300">"{preset.materiTemplate}"</span></div>
-                          <div><strong className="text-sky-400">Metode:</strong> <span className="text-slate-300">"{preset.metodeTemplate}"</span></div>
-                          <div><strong className="text-amber-400">Catatan:</strong> <span className="text-slate-300">"{preset.catatanTemplate}"</span></div>
+                        <span className="font-bold text-slate-400 block text-[10px] uppercase">Contoh Penggunaan:</span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {preset.contohContoh.map(ex => (
+                            <span key={ex} className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-[10px] text-slate-300">
+                              {ex}
+                            </span>
+                          ))}
                         </div>
                       </div>
                     </div>
@@ -294,7 +271,7 @@ export const SpecialConditionGuidanceModal: React.FC<SpecialConditionGuidanceMod
                         className="w-full py-2 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-sm"
                       >
                         <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Terapkan Template {preset.shortTitle}</span>
+                        <span>Terapkan [{preset.situationCode}] {preset.shortTitle}</span>
                       </button>
                     )}
                   </div>
@@ -307,7 +284,7 @@ export const SpecialConditionGuidanceModal: React.FC<SpecialConditionGuidanceMod
           {/* Footer */}
           <div className="p-4 sm:p-5 border-t border-slate-800 flex items-center justify-between gap-3 bg-slate-950">
             <span className="text-[11px] text-slate-400">
-              💡 Rekomendasi di atas memastikan laporan bulanan dan rekap dinas tetap rapi dan akurat.
+              Kode 2 huruf (KS, DL, TP, LB) tidak bentrok dengan status siswa (H, T, S, I, A) dan tetap jelas saat dicetak hitam-putih.
             </span>
             <button
               type="button"
