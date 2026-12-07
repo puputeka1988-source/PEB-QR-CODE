@@ -104,6 +104,21 @@ export const PusatCetakView: React.FC = () => {
   const [showSummaryBox, setShowSummaryBox] = useState<boolean>(true);
   const [meetingCount, setMeetingCount] = useState<number>(16);
 
+  // Opsi A: Tampilkan & cetak seluruh pertemuan bertanda TP sebagai simbol TP saja (tanpa menghapus data H/T/S/I/A asli)
+  const [tpSymbolOnlyReport, setTpSymbolOnlyReport] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('qr_presensi_tp_symbol_only_report') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleTpSymbolOnlyReport = (nextValue: boolean) => {
+    setTpSymbolOnlyReport(nextValue);
+    try {
+      localStorage.setItem('qr_presensi_tp_symbol_only_report', String(nextValue));
+    } catch {}
+  };
+
   // Signatories Configuration State (2 or 3 official signatories)
   const [signatoryCount, setSignatoryCount] = useState<2 | 3>(2);
   const [signatories, setSignatories] = useState<SignatoryItem[]>(() =>
@@ -723,11 +738,16 @@ export const PusatCetakView: React.FC = () => {
     let rowsHtml = '';
     filteredStudents.forEach((st, idx) => {
       const stLogs = monthlyAttendance.filter(a => a.studentId === st.id || a.nisn === st.nisn);
-      const h = stLogs.filter(l => l.status === 'Hadir').length;
-      const t = stLogs.filter(l => l.status === 'Terlambat').length;
-      const s = stLogs.filter(l => l.status === 'Sakit').length;
-      const i = stLogs.filter(l => l.status === 'Izin').length;
-      const a = stLogs.filter(l => l.status === 'Alpa').length;
+      const effectiveLogs = tpSymbolOnlyReport
+        ? stLogs.filter(
+            l => resolveMeetingSituationForClassAndDate(journals || [], cleanDateFormat(l.date), st.class).code !== 'TP'
+          )
+        : stLogs;
+      const h = effectiveLogs.filter(l => l.status === 'Hadir').length;
+      const t = effectiveLogs.filter(l => l.status === 'Terlambat').length;
+      const s = effectiveLogs.filter(l => l.status === 'Sakit').length;
+      const i = effectiveLogs.filter(l => l.status === 'Izin').length;
+      const a = effectiveLogs.filter(l => l.status === 'Alpa').length;
       const totalPhysical = h + t;
       const totalRec = h + t + s + i + a;
       const pct = totalRec > 0 ? Math.round((totalPhysical / totalRec) * 100) : 0;
@@ -741,10 +761,16 @@ export const PusatCetakView: React.FC = () => {
       const meetingCellsHtml = meetingDates.length > 0 ? meetingDates.map(date => {
         const log = stLogs.find(l => cleanDateFormat(l.date) === date);
         const cellSit = resolveMeetingSituationForClassAndDate(journals || [], date, st.class);
+        const forceTpSymbol = tpSymbolOnlyReport && cellSit.code === 'TP';
         let code = '-';
         let bg = 'transparent';
         let color = '#94a3b8';
-        if (log) {
+        if (forceTpSymbol) {
+          const meta = MEETING_SITUATION_META.TP;
+          code = meta.code;
+          bg = meta.printBg;
+          color = meta.printColor;
+        } else if (log) {
           if (log.status === 'Hadir') { code = 'H'; bg = '#dcfce7'; color = '#15803d'; }
           else if (log.status === 'Terlambat') { code = 'T'; bg = '#fef3c7'; color = '#b45309'; }
           else if (log.status === 'Sakit') { code = 'S'; bg = '#f3e8ff'; color = '#7e22ce'; }
@@ -832,11 +858,21 @@ export const PusatCetakView: React.FC = () => {
             ${meetingDates.map(d => {
               const colLogs = monthlyAttendance.filter(a => cleanDateFormat(a.date) === d);
               const colSit = colSituations.get(d);
-              if ((colSit?.isNeutralNonKbm || colSit?.code === 'TP') && colLogs.length === 0) {
+              if (
+                (colSit?.isNeutralNonKbm && colLogs.length === 0) ||
+                (colSit?.code === 'TP' && (tpSymbolOnlyReport || colLogs.length === 0))
+              ) {
                 const meta = MEETING_SITUATION_META[colSit.code];
                 return `<td class="text-center font-mono font-bold" style="padding: 4px 1px; color: ${meta.printColor} !important; font-size: 7.5pt; background-color: ${meta.printBg} !important;">${meta.code}</td>`;
               }
-              const countPhysical = colLogs.filter(a => a.status === 'Hadir' || a.status === 'Terlambat').length;
+              const effectiveColLogs = tpSymbolOnlyReport
+                ? colLogs.filter(a => {
+                    const stMatch = students.find(st => st.id === a.studentId || (st.nisn && st.nisn === a.nisn));
+                    const cls = stMatch?.class || a.class;
+                    return resolveMeetingSituationForClassAndDate(journals || [], d, cls).code !== 'TP';
+                  })
+                : colLogs;
+              const countPhysical = effectiveColLogs.filter(a => a.status === 'Hadir' || a.status === 'Terlambat').length;
               return `<td class="text-center font-mono font-bold" style="padding: 4px 1px; color: #15803d; font-size: 8pt; background-color: #f8fafc;">${countPhysical}</td>`;
             }).join('')}
             <td class="text-center" style="color: #15803d; background-color: #dcfce7;">${grandH}</td>
@@ -868,7 +904,12 @@ export const PusatCetakView: React.FC = () => {
             <strong>Simbol Situasi Khusus:</strong>
             ${usedSpecialList.map(code => {
               const meta = MEETING_SITUATION_META[code];
-              return `<span style="display:inline-block;margin:0 4px 0 6px;padding:0 4px;border-radius:3px;font-weight:bold;background-color:${meta.printBg};color:${meta.printColor};border:1px solid ${meta.printBorder};">${code}</span>${meta.label}${meta.isNeutralNonKbm ? ' (Netral %)' : ' (KBM Aktif)'}`;
+              const modeSuffix = meta.isNeutralNonKbm
+                ? ' (Netral %)'
+                : code === 'TP' && tpSymbolOnlyReport
+                  ? ' (Simbol TP • Netral %)'
+                  : ' (KBM Aktif)';
+              return `<span style="display:inline-block;margin:0 4px 0 6px;padding:0 4px;border-radius:3px;font-weight:bold;background-color:${meta.printBg};color:${meta.printColor};border:1px solid ${meta.printBorder};">${code}</span>${meta.label}${modeSuffix}`;
             }).join(' • ')}
             ${agendaFootnotes.length > 0 ? `
               <div style="margin-top: 3px; font-size: 8pt; color: #475569;">
@@ -913,16 +954,25 @@ export const PusatCetakView: React.FC = () => {
 
     const rows = filteredStudents.map((st, idx) => {
       const stLogs = monthlyAttendance.filter(a => a.studentId === st.id || a.nisn === st.nisn);
-      const h = stLogs.filter(l => l.status === 'Hadir').length;
-      const t = stLogs.filter(l => l.status === 'Terlambat').length;
-      const s = stLogs.filter(l => l.status === 'Sakit').length;
-      const i = stLogs.filter(l => l.status === 'Izin').length;
-      const a = stLogs.filter(l => l.status === 'Alpa').length;
+      const effectiveLogs = tpSymbolOnlyReport
+        ? stLogs.filter(
+            l => resolveMeetingSituationForClassAndDate(journals || [], cleanDateFormat(l.date), st.class).code !== 'TP'
+          )
+        : stLogs;
+      const h = effectiveLogs.filter(l => l.status === 'Hadir').length;
+      const t = effectiveLogs.filter(l => l.status === 'Terlambat').length;
+      const s = effectiveLogs.filter(l => l.status === 'Sakit').length;
+      const i = effectiveLogs.filter(l => l.status === 'Izin').length;
+      const a = effectiveLogs.filter(l => l.status === 'Alpa').length;
       const totalPhysical = h + t;
       const totalRec = h + t + s + i + a;
       const pct = totalRec > 0 ? Math.round((totalPhysical / totalRec) * 100) : 0;
 
       const meetingStatuses = meetingDates.map(date => {
+        const cellSit = resolveMeetingSituationForClassAndDate(journals || [], date, st.class);
+        if (tpSymbolOnlyReport && cellSit.code === 'TP') {
+          return 'TP';
+        }
         const log = stLogs.find(l => cleanDateFormat(l.date) === date);
         if (log) {
           if (log.status === 'Hadir') return 'H';
@@ -932,7 +982,6 @@ export const PusatCetakView: React.FC = () => {
           if (log.status === 'Alpa') return 'A';
           return '-';
         }
-        const cellSit = resolveMeetingSituationForClassAndDate(journals || [], date, st.class);
         return cellSit.isNeutralNonKbm || (cellSit.code === 'TP' && !hasAnyClassAttendanceOnDate(attendance, students, date, st.class))
           ? cellSit.code
           : '-';
@@ -1824,6 +1873,28 @@ export const PusatCetakView: React.FC = () => {
                   <span>•</span>
                   <span>👥 {filteredStudents.length} Siswa</span>
                 </div>
+
+                {/* Opsi A: Saklar Simbol TP Saja saat cetak/ekspor Rekap Bulanan */}
+                <label className={`mt-2 flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer select-none transition-colors ${
+                  tpSymbolOnlyReport
+                    ? 'bg-teal-950/40 border-teal-500/40 text-teal-100'
+                    : 'bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                }`}>
+                  <input
+                    type="checkbox"
+                    checked={tpSymbolOnlyReport}
+                    onChange={e => handleToggleTpSymbolOnlyReport(e.target.checked)}
+                    className="w-3.5 h-3.5 mt-0.5 rounded accent-teal-500 cursor-pointer shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold leading-snug">
+                      Tampilkan hari TP sebagai simbol <span className="text-teal-300 font-mono">TP</span> saja
+                    </div>
+                    <p className="text-[10px] text-slate-400 leading-snug mt-0.5">
+                      Seragamkan seluruh kelas bertanda TP menjadi simbol TP di laporan &amp; CSV tanpa menghapus data H asli.
+                    </p>
+                  </div>
+                </label>
               </div>
 
               <div className="flex items-center gap-2 pt-6 border-t border-slate-800 mt-6">
@@ -2281,6 +2352,23 @@ export const PusatCetakView: React.FC = () => {
                         3 Org
                       </button>
                     </div>
+                  )}
+
+                  {/* Live Toggle Opsi A khusus Pratinjau Rekap Bulanan */}
+                  {previewDoc === 'rekap-bulanan' && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleTpSymbolOnlyReport(!tpSymbolOnlyReport)}
+                      className={`px-2.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                        tpSymbolOnlyReport
+                          ? 'bg-teal-500/20 text-teal-300 border-teal-400/50 shadow-sm'
+                          : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-teal-500/40 hover:text-white'
+                      }`}
+                      title="Tampilkan seluruh pertemuan bertanda TP sebagai simbol TP saja pada cetakan ini"
+                    >
+                      <span className={`w-2 h-2 rounded-full ${tpSymbolOnlyReport ? 'bg-teal-400' : 'bg-slate-600'}`} />
+                      <span>Simbol TP Saja</span>
+                    </button>
                   )}
 
                   {/* Print Action */}

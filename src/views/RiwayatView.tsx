@@ -113,6 +113,21 @@ export const RiwayatView: React.FC = () => {
   } | null>(null);
   const [quickFillingTpKey, setQuickFillingTpKey] = useState<string | null>(null);
 
+  // Opsi A: Tampilkan & cetak seluruh pertemuan bertanda TP sebagai simbol TP saja (tanpa menghapus data H/T/S/I/A asli)
+  const [tpSymbolOnlyReport, setTpSymbolOnlyReport] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('qr_presensi_tp_symbol_only_report') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleTpSymbolOnlyReport = (nextValue: boolean) => {
+    setTpSymbolOnlyReport(nextValue);
+    try {
+      localStorage.setItem('qr_presensi_tp_symbol_only_report', String(nextValue));
+    } catch {}
+  };
+
   const openQuickCellModal = (params: {
     studentId: string;
     studentName: string;
@@ -562,6 +577,47 @@ export const RiwayatView: React.FC = () => {
     }
   };
 
+  // Filter log khusus tampilan/cetak Rekapitulasi saat Opsi A (Simbol TP Saja) aktif — data asli di database tetap utuh
+  const reportAttendance = useMemo(() => {
+    if (!tpSymbolOnlyReport) return filteredAttendance;
+    return filteredAttendance.filter(rec => {
+      const studentObj =
+        (rec.studentId && studentsMap.byId.get(rec.studentId)) ||
+        (rec.nisn && studentsMap.byNisn.get(rec.nisn));
+      const effectiveClass = studentObj ? studentObj.class : rec.class;
+      const sit = resolveMeetingSituationForClassAndDate(journals, cleanDateFormat(rec.date), effectiveClass);
+      return sit.code !== 'TP';
+    });
+  }, [tpSymbolOnlyReport, filteredAttendance, studentsMap, journals]);
+
+  const reportAttendanceCountMap = useMemo(() => {
+    if (!tpSymbolOnlyReport) return attendanceCountMap;
+    const map = new Map<string, { H: number; T: number; I: number; S: number; A: number }>();
+    for (const l of reportAttendance) {
+      const studentObj = (l.studentId && studentsMap.byId.get(l.studentId)) || (l.nisn && studentsMap.byNisn.get(l.nisn));
+      const primaryKey = studentObj?.id || l.studentId || l.nisn;
+      if (!primaryKey) continue;
+
+      let entry = map.get(primaryKey);
+      if (!entry) {
+        entry = { H: 0, T: 0, I: 0, S: 0, A: 0 };
+        map.set(primaryKey, entry);
+        if (studentObj?.nisn && studentObj.nisn !== primaryKey) {
+          map.set(studentObj.nisn, entry);
+        }
+        if (l.nisn && l.nisn !== primaryKey) {
+          map.set(l.nisn, entry);
+        }
+      }
+      if (l.status === 'Hadir') entry.H++;
+      else if (l.status === 'Terlambat') entry.T++;
+      else if (l.status === 'Izin') entry.I++;
+      else if (l.status === 'Sakit') entry.S++;
+      else if (l.status === 'Alpa') entry.A++;
+    }
+    return map;
+  }, [tpSymbolOnlyReport, attendanceCountMap, reportAttendance, studentsMap]);
+
   // Fast Lookup map: `${studentIdOrNisn}_${date}` -> AttendanceRecord
   const studentAttendanceByDateMap = useMemo(() => {
     const map = new Map<string, AttendanceRecord>();
@@ -585,7 +641,7 @@ export const RiwayatView: React.FC = () => {
       let i = 0;
       let s = 0;
       let a = 0;
-      filteredAttendance.forEach(att => {
+      reportAttendance.forEach(att => {
         if (cleanDateFormat(att.date) === date) {
           if (att.status === 'Hadir') h++;
           else if (att.status === 'Terlambat') t++;
@@ -600,7 +656,7 @@ export const RiwayatView: React.FC = () => {
       const situation = meetingSituationByDateMap.get(date);
       return { date, h, t, i, s, a, physical, total, rate, situation };
     });
-  }, [meetingDates, filteredAttendance, meetingSituationByDateMap]);
+  }, [meetingDates, reportAttendance, meetingSituationByDateMap]);
 
   // Summary Statistics Metrics
   const totalLogs = filteredAttendance.length;
@@ -613,6 +669,15 @@ export const RiwayatView: React.FC = () => {
 
   const hadirPercentage = totalLogs > 0 ? Math.round((totalHadirFisik / totalLogs) * 100) : 0;
   const onTimePercentage = totalHadirFisik > 0 ? Math.round((totalHadir / totalHadirFisik) * 100) : 0;
+
+  // Report-scoped totals (matching visible matrix cells & print output when tpSymbolOnlyReport is ON)
+  const reportTotalHadir = tpSymbolOnlyReport ? reportAttendance.filter(l => l.status === 'Hadir').length : totalHadir;
+  const reportTotalTerlambat = tpSymbolOnlyReport ? reportAttendance.filter(l => l.status === 'Terlambat').length : totalTerlambat;
+  const reportTotalIzin = tpSymbolOnlyReport ? reportAttendance.filter(l => l.status === 'Izin').length : totalIzin;
+  const reportTotalSakit = tpSymbolOnlyReport ? reportAttendance.filter(l => l.status === 'Sakit').length : totalSakit;
+  const reportTotalAlpa = tpSymbolOnlyReport ? reportAttendance.filter(l => l.status === 'Alpa').length : totalAlpa;
+  const reportTotalLogs = reportAttendance.length;
+  const reportHadirPercentage = reportTotalLogs > 0 ? Math.round(((reportTotalHadir + reportTotalTerlambat) / reportTotalLogs) * 100) : 0;
 
   // Breakdown statistics per class (using student's current class)
   const classBreakdown = useMemo(() => {
@@ -670,8 +735,8 @@ export const RiwayatView: React.FC = () => {
     }
 
     const list = targetStudents.map(st => {
-      const counts = (st.id && attendanceCountMap.get(st.id)) || 
-                     (st.nisn && attendanceCountMap.get(st.nisn)) || 
+      const counts = (st.id && reportAttendanceCountMap.get(st.id)) || 
+                     (st.nisn && reportAttendanceCountMap.get(st.nisn)) || 
                      { H: 0, T: 0, I: 0, S: 0, A: 0 };
       const countH = counts.H;
       const countT = counts.T;
@@ -681,14 +746,20 @@ export const RiwayatView: React.FC = () => {
       const totalHadirFisik = countH + countT;
       const totalRecorded = countH + countT + countI + countS + countA;
 
-      // Hitung pertemuan relevan kelas (memperhatikan effectiveJoinDate, mengecualikan hari Non-KBM KS/DL/LB & TP yang belum direkap sekelas)
+      // Hitung pertemuan relevan kelas (memperhatikan effectiveJoinDate, mengecualikan hari Non-KBM KS/DL/LB & TP yang tampil sebagai simbol TP)
       const joinDate = st.effectiveJoinDate ? cleanDateFormat(st.effectiveJoinDate) : '';
       let missingEligibleCount = 0;
       let eligibleMeetingDatesCount = 0;
       meetingDates.forEach(date => {
         if (joinDate && date < joinDate) return;
         const cellSit = resolveMeetingSituationForClassAndDate(journals, date, st.class);
-        if (cellSit.isNeutralNonKbm || isEmptyTpForClassAndDate(st.class, date, cellSit.code)) return;
+        if (
+          cellSit.isNeutralNonKbm ||
+          (tpSymbolOnlyReport && cellSit.code === 'TP') ||
+          isEmptyTpForClassAndDate(st.class, date, cellSit.code)
+        ) {
+          return;
+        }
         eligibleMeetingDatesCount++;
         const rec = studentAttendanceByDateMap.get(`${st.id}_${date}`) || studentAttendanceByDateMap.get(`${st.nisn}_${date}`);
         if (!rec) {
@@ -716,7 +787,7 @@ export const RiwayatView: React.FC = () => {
       if (a.class !== b.class) return (a.class || '').localeCompare(b.class || '', 'id', { numeric: true });
       return (a.name || '').localeCompare(b.name || '', 'id');
     });
-  }, [students, filteredAttendance, filterClass, studentsMap, attendanceCountMap, meetingDates, studentAttendanceByDateMap, journals, emptyTpClassDateSet, attendance]);
+  }, [students, filteredAttendance, filterClass, studentsMap, reportAttendanceCountMap, meetingDates, studentAttendanceByDateMap, journals, emptyTpClassDateSet, attendance, tpSymbolOnlyReport]);
 
   // Search filter for Rekapitulasi Siswa
   const filteredStudentRecapStats = useMemo(() => {
@@ -857,8 +928,8 @@ export const RiwayatView: React.FC = () => {
 
     const tableRowsHtml = targetStudents.map((student, idx) => {
       // Find matching attendance counts in O(1)
-      const counts = (student.id && attendanceCountMap.get(student.id)) || 
-                     (student.nisn && attendanceCountMap.get(student.nisn)) || 
+      const counts = (student.id && reportAttendanceCountMap.get(student.id)) || 
+                     (student.nisn && reportAttendanceCountMap.get(student.nisn)) || 
                      { H: 0, T: 0, I: 0, S: 0, A: 0 };
       
       const countH = counts.H;
@@ -881,10 +952,16 @@ export const RiwayatView: React.FC = () => {
       const meetingCellsHtml = hasMeetings ? meetingDates.map(d => {
         const rec = studentAttendanceByDateMap.get(`${student.id}_${d}`) || studentAttendanceByDateMap.get(`${student.nisn}_${d}`);
         const cellSit = resolveMeetingSituationForClassAndDate(journals, d, student.class);
+        const forceTpSymbol = tpSymbolOnlyReport && cellSit.code === 'TP';
         let code = '-';
         let bg = 'transparent';
         let color = '#94a3b8';
-        if (rec) {
+        if (forceTpSymbol) {
+          const meta = MEETING_SITUATION_META.TP;
+          code = meta.code;
+          bg = meta.printBg;
+          color = meta.printColor;
+        } else if (rec) {
           if (rec.status === 'Hadir') { code = 'H'; bg = '#dcfce7'; color = '#15803d'; }
           else if (rec.status === 'Terlambat') { code = 'T'; bg = '#fef3c7'; color = '#b45309'; }
           else if (rec.status === 'Izin') { code = 'I'; bg = '#e0f2fe'; color = '#0369a1'; }
@@ -1016,7 +1093,10 @@ export const RiwayatView: React.FC = () => {
                 <td colspan="5" style="text-align: center; padding: 5px; border: 1px solid #94a3b8;">JUMLAH HADIR FISIK (H + T)</td>
                 ${hasMeetings ? meetingDates.map((_, mIdx) => {
                   const ms = meetingSummaryStats[mIdx];
-                  if ((ms?.situation?.isNeutralNonKbm || ms?.situation?.code === 'TP') && ms.total === 0) {
+                  if (
+                    (ms?.situation?.isNeutralNonKbm && ms.total === 0) ||
+                    (ms?.situation?.code === 'TP' && (tpSymbolOnlyReport || ms.total === 0))
+                  ) {
                     const meta = MEETING_SITUATION_META[ms.situation.code];
                     return `<td style="text-align: center; padding: 4px 1px; border: 1px solid #94a3b8; font-size: 7.5px; font-weight: 800; background: ${meta.printBg}; color: ${meta.printColor};">${meta.code}</td>`;
                   }
@@ -1052,7 +1132,12 @@ export const RiwayatView: React.FC = () => {
                 <strong>Simbol Situasi Khusus:</strong>
                 ${usedSpecialSituations.map(code => {
                   const meta = MEETING_SITUATION_META[code];
-                  return `<span style="display:inline-block;margin:0 4px 0 6px;padding:0 4px;border-radius:3px;font-weight:800;background:${meta.printBg};color:${meta.printColor};border:1px solid ${meta.printBorder};">${code}</span>${meta.label}${meta.isNeutralNonKbm ? ' (Netral %)' : ' (KBM Aktif)'}`;
+                  const modeSuffix = meta.isNeutralNonKbm
+                    ? ' (Netral %)'
+                    : code === 'TP' && tpSymbolOnlyReport
+                      ? ' (Simbol TP • Netral %)'
+                      : ' (KBM Aktif)';
+                  return `<span style="display:inline-block;margin:0 4px 0 6px;padding:0 4px;border-radius:3px;font-weight:800;background:${meta.printBg};color:${meta.printColor};border:1px solid ${meta.printBorder};">${code}</span>${meta.label}${modeSuffix}`;
                 }).join(' • ')}
                 ${specialDateAgendaNotes.length > 0 ? `
                   <div style="margin-top: 3px; color: #475569;">
@@ -1147,8 +1232,8 @@ export const RiwayatView: React.FC = () => {
     ];
 
     const rows = targetStudents.map((student, idx) => {
-      const counts = (student.id && attendanceCountMap.get(student.id)) || 
-                     (student.nisn && attendanceCountMap.get(student.nisn)) || 
+      const counts = (student.id && reportAttendanceCountMap.get(student.id)) || 
+                     (student.nisn && reportAttendanceCountMap.get(student.nisn)) || 
                      { H: 0, T: 0, I: 0, S: 0, A: 0 };
       const countH = counts.H;
       const countT = counts.T;
@@ -1161,11 +1246,14 @@ export const RiwayatView: React.FC = () => {
       const gender = student.gender ? student.gender : '-';
 
       const meetingStatuses = meetingDates.map(d => {
+        const cellSit = resolveMeetingSituationForClassAndDate(journals, d, student.class);
+        if (tpSymbolOnlyReport && cellSit.code === 'TP') {
+          return 'TP';
+        }
         const rec = studentAttendanceByDateMap.get(`${student.id}_${d}`) || studentAttendanceByDateMap.get(`${student.nisn}_${d}`);
         if (rec) {
           return rec.status === 'Hadir' ? 'H' : rec.status === 'Terlambat' ? 'T' : rec.status === 'Sakit' ? 'S' : rec.status === 'Izin' ? 'I' : 'A';
         }
-        const cellSit = resolveMeetingSituationForClassAndDate(journals, d, student.class);
         return cellSit.isNeutralNonKbm || isEmptyTpForClassAndDate(student.class, d, cellSit.code) ? cellSit.code : '-';
       });
 
@@ -2048,8 +2136,41 @@ export const RiwayatView: React.FC = () => {
               </div>
             </div>
 
+            {/* Opsi A: Saklar Tampilan & Cetak Hari TP sebagai Simbol TP Saja */}
+            <div className={`px-4 sm:px-6 py-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors ${
+              tpSymbolOnlyReport
+                ? 'bg-teal-950/35 border-teal-500/35'
+                : 'bg-slate-950/40 border-slate-800/80'
+            }`}>
+              <label className="flex items-start sm:items-center gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={tpSymbolOnlyReport}
+                  onChange={e => handleToggleTpSymbolOnlyReport(e.target.checked)}
+                  className="w-4 h-4 mt-0.5 sm:mt-0 rounded accent-teal-500 cursor-pointer shrink-0"
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-white">
+                    <span>Tampilkan &amp; Cetak Hari TP sebagai Simbol TP Saja</span>
+                    <span className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-mono font-black ${
+                      tpSymbolOnlyReport
+                        ? 'bg-teal-500/20 text-teal-300 border-teal-400/40'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}>
+                      {tpSymbolOnlyReport ? 'AKTIF • SERAGAM TP' : 'NONAKTIF'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {tpSymbolOnlyReport
+                      ? 'Seluruh kelas bertanda TP ditampilkan & dicetak seragam sebagai simbol TP (termasuk yang sudah terisi H). Data presensi asli tetap aman tersimpan.'
+                      : 'Aktifkan opsi ini agar seluruh kelas bertanda TP tampil seragam sebagai simbol TP pada matriks, cetak laporan, dan CSV tanpa menghapus data H yang sudah ada.'}
+                  </p>
+                </div>
+              </label>
+            </div>
+
             {/* Mode A Alert Bar: Pertemuan Tugas Mandiri [TP] yang belum memiliki presensi siswa */}
-            {emptyTpMeetingsInView.length > 0 && (
+            {!tpSymbolOnlyReport && emptyTpMeetingsInView.length > 0 && (
               <div className="px-4 sm:px-5 py-3.5 bg-teal-950/30 border-b border-teal-500/30 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-bold text-teal-200">
@@ -2282,14 +2403,18 @@ export const RiwayatView: React.FC = () => {
                                   const rec = studentAttendanceByDateMap.get(`${st.id}_${date}`) || studentAttendanceByDateMap.get(`${st.nisn}_${date}`);
                                   const status = rec?.status;
                                   const cellSit = resolveMeetingSituationForClassAndDate(journals, date, st.class);
+                                  const isForcedTp = tpSymbolOnlyReport && cellSit.code === 'TP';
                                   const isNeutralNonKbm = !rec && cellSit.isNeutralNonKbm;
                                   const isEmptyTp = !rec && isEmptyTpForClassAndDate(st.class, date, cellSit.code);
-                                  const isBeforeJoin = Boolean(!rec && !isNeutralNonKbm && !isEmptyTp && st.effectiveJoinDate && date < cleanDateFormat(st.effectiveJoinDate));
+                                  const isBeforeJoin = Boolean(!rec && !isNeutralNonKbm && !isEmptyTp && !isForcedTp && st.effectiveJoinDate && date < cleanDateFormat(st.effectiveJoinDate));
                                   let chipClass = isBeforeJoin
                                     ? 'bg-slate-900/60 text-slate-600 border-slate-800/70'
                                     : 'bg-slate-800 text-slate-400 border-slate-700 hover:border-emerald-500/50 hover:text-emerald-300';
                                   let label = isBeforeJoin ? '·' : '-';
-                                  if (status === 'Hadir') { chipClass = 'bg-emerald-950 text-emerald-400 border-emerald-800/60'; label = 'H'; }
+                                  if (isForcedTp) {
+                                    chipClass = MEETING_SITUATION_META.TP.cellClass;
+                                    label = 'TP';
+                                  } else if (status === 'Hadir') { chipClass = 'bg-emerald-950 text-emerald-400 border-emerald-800/60'; label = 'H'; }
                                   else if (status === 'Terlambat') { chipClass = 'bg-amber-950 text-amber-400 border-amber-800/60'; label = 'T'; }
                                   else if (status === 'Sakit') { chipClass = 'bg-purple-950 text-purple-400 border-purple-800/60'; label = 'S'; }
                                   else if (status === 'Izin') { chipClass = 'bg-sky-950 text-sky-400 border-sky-800/60'; label = 'I'; }
@@ -2318,13 +2443,15 @@ export const RiwayatView: React.FC = () => {
                                       }
                                       className={`px-2 py-0.5 rounded-lg border text-[10px] font-mono font-bold shrink-0 flex items-center gap-1 cursor-pointer transition-all ${chipClass}`}
                                       title={
-                                        isNeutralNonKbm
-                                          ? `P${mIdx + 1} (${date}): [${cellSit.code}] ${MEETING_SITUATION_META[cellSit.code].label} — ${cellSit.materi || 'Non-KBM Netral'}`
-                                          : isEmptyTp
-                                            ? `P${mIdx + 1} (${date}): [TP] Tugas Mandiri — presensi kelas belum direkap (klik untuk mengisi manual atau gunakan Mode A di atas)`
-                                            : isBeforeJoin
-                                              ? `P${mIdx + 1} (${date}): Sebelum tanggal masuk (${st.effectiveJoinDate}) — klik jika ingin mengisi`
-                                              : `P${mIdx + 1} (${date})${cellSit.code === 'TP' ? ' [TP: Tugas/Piket]' : ''}: ${status || 'Belum tercatat — klik untuk mengisi'}`
+                                        isForcedTp
+                                          ? `P${mIdx + 1} (${date}): [TP] Tugas Mandiri — ditampilkan sebagai simbol TP saja${status ? ` (data asli: ${status})` : ''}`
+                                          : isNeutralNonKbm
+                                            ? `P${mIdx + 1} (${date}): [${cellSit.code}] ${MEETING_SITUATION_META[cellSit.code].label} — ${cellSit.materi || 'Non-KBM Netral'}`
+                                            : isEmptyTp
+                                              ? `P${mIdx + 1} (${date}): [TP] Tugas Mandiri — presensi kelas belum direkap (klik untuk mengisi manual atau gunakan Mode A di atas)`
+                                              : isBeforeJoin
+                                                ? `P${mIdx + 1} (${date}): Sebelum tanggal masuk (${st.effectiveJoinDate}) — klik jika ingin mengisi`
+                                                : `P${mIdx + 1} (${date})${cellSit.code === 'TP' ? ' [TP: Tugas/Piket]' : ''}: ${status || 'Belum tercatat — klik untuk mengisi'}`
                                       }
                                     >
                                       <span className="opacity-70 text-[9px]">P{mIdx + 1}:</span>
@@ -2344,9 +2471,10 @@ export const RiwayatView: React.FC = () => {
                                   const time = rec?.time;
                                   const note = rec?.note;
                                   const cellSit = resolveMeetingSituationForClassAndDate(journals, date, st.class);
+                                  const isForcedTp = tpSymbolOnlyReport && cellSit.code === 'TP';
                                   const isNeutralNonKbm = !rec && cellSit.isNeutralNonKbm;
                                   const isEmptyTp = !rec && isEmptyTpForClassAndDate(st.class, date, cellSit.code);
-                                  const isBeforeJoin = Boolean(!rec && !isNeutralNonKbm && !isEmptyTp && st.effectiveJoinDate && date < cleanDateFormat(st.effectiveJoinDate));
+                                  const isBeforeJoin = Boolean(!rec && !isNeutralNonKbm && !isEmptyTp && !isForcedTp && st.effectiveJoinDate && date < cleanDateFormat(st.effectiveJoinDate));
                                   const dateParts = date.split('-');
                                   const formattedDate = dateParts.length === 3 ? `${dateParts[2]}/${dateParts[1]}` : date;
 
@@ -2377,18 +2505,18 @@ export const RiwayatView: React.FC = () => {
                                             <span className="px-1 py-0 rounded text-[8.5px] font-mono font-black bg-teal-500/20 text-teal-300 border border-teal-500/35">TP</span>
                                           )}
                                         </div>
-                                        {time && (
+                                        {time && !isForcedTp && (
                                           <div className="text-[10px] text-slate-400 font-mono flex items-center gap-1 mt-0.5">
                                             <Clock className="w-2.5 h-2.5 text-slate-500" />
                                             <span>{cleanTimeFormat(time)}</span>
                                           </div>
                                         )}
-                                        {(isNeutralNonKbm || isEmptyTp) && cellSit.materi && (
+                                        {(isNeutralNonKbm || isEmptyTp || isForcedTp) && cellSit.materi && (
                                           <div className="text-[9.5px] text-slate-400 italic truncate max-w-[95px]" title={cellSit.materi}>
                                             {cellSit.materi}
                                           </div>
                                         )}
-                                        {note && (
+                                        {note && !isForcedTp && (
                                           <div className="text-[9.5px] text-slate-400 italic truncate max-w-[90px]" title={note}>
                                             {note}
                                           </div>
@@ -2396,7 +2524,11 @@ export const RiwayatView: React.FC = () => {
                                       </div>
 
                                       <div className="shrink-0">
-                                        {status === 'Hadir' ? (
+                                        {isForcedTp ? (
+                                          <span className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-black border ${MEETING_SITUATION_META.TP.cellClass}`}>
+                                            TP
+                                          </span>
+                                        ) : status === 'Hadir' ? (
                                           <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-950 text-emerald-400 border border-emerald-800/60">Hadir</span>
                                         ) : status === 'Terlambat' ? (
                                           <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-950 text-amber-400 border border-amber-800/60">Telat</span>
@@ -2523,16 +2655,20 @@ export const RiwayatView: React.FC = () => {
                                 const time = rec?.time;
                                 const note = rec?.note;
                                 const cellSit = resolveMeetingSituationForClassAndDate(journals, date, st.class);
+                                const isForcedTp = tpSymbolOnlyReport && cellSit.code === 'TP';
                                 const isNeutralNonKbm = !rec && cellSit.isNeutralNonKbm;
                                 const isEmptyTp = !rec && isEmptyTpForClassAndDate(st.class, date, cellSit.code);
-                                const isBeforeJoin = Boolean(!rec && !isNeutralNonKbm && !isEmptyTp && st.effectiveJoinDate && date < cleanDateFormat(st.effectiveJoinDate));
+                                const isBeforeJoin = Boolean(!rec && !isNeutralNonKbm && !isEmptyTp && !isForcedTp && st.effectiveJoinDate && date < cleanDateFormat(st.effectiveJoinDate));
 
                                 let badgeContent = isBeforeJoin ? '·' : '-';
                                 let badgeClass = isBeforeJoin
                                   ? 'text-slate-700 font-normal hover:bg-slate-800/80 hover:text-slate-400'
                                   : 'text-slate-500 font-normal border border-dashed border-slate-800 hover:border-emerald-500/60 hover:bg-emerald-500/15 hover:text-emerald-300';
 
-                                if (status === 'Hadir') {
+                                if (isForcedTp) {
+                                  badgeContent = 'TP';
+                                  badgeClass = `${MEETING_SITUATION_META.TP.cellClass} border font-black hover:ring-2 hover:ring-teal-400/40`;
+                                } else if (status === 'Hadir') {
                                   badgeContent = 'H';
                                   badgeClass = 'bg-emerald-950/80 text-emerald-400 border border-emerald-800/60 font-bold hover:ring-2 hover:ring-emerald-400/50';
                                 } else if (status === 'Terlambat') {
@@ -2557,13 +2693,15 @@ export const RiwayatView: React.FC = () => {
                                     key={date} 
                                     className="py-2 px-1 text-center border-r border-slate-800/50"
                                     title={
-                                      isNeutralNonKbm
-                                        ? `${date}: [${cellSit.code}] ${MEETING_SITUATION_META[cellSit.code].label} — ${cellSit.materi || 'Non-KBM Netral'}`
-                                        : isEmptyTp
-                                          ? `${date}: [TP] Tugas Mandiri — presensi kelas belum direkap. Klik untuk isi siswa ini atau gunakan tombol Mode A di atas tabel.`
-                                          : isBeforeJoin
-                                            ? `${date}: Siswa baru masuk tgl ${st.effectiveJoinDate} (klik untuk mengisi manual)`
-                                            : `${date}${cellSit.code === 'TP' ? ' [TP: Tugas/Piket]' : ''}: ${status || 'Belum tercatat — klik untuk mengisi langsung'}${time ? ` (${time})` : ''}${note ? ` - ${note}` : ''}`
+                                      isForcedTp
+                                        ? `${date}: [TP] Tugas Mandiri — ditampilkan sebagai simbol TP saja${status ? ` (data asli tersimpan: ${status})` : ''}`
+                                        : isNeutralNonKbm
+                                          ? `${date}: [${cellSit.code}] ${MEETING_SITUATION_META[cellSit.code].label} — ${cellSit.materi || 'Non-KBM Netral'}`
+                                          : isEmptyTp
+                                            ? `${date}: [TP] Tugas Mandiri — presensi kelas belum direkap. Klik untuk isi siswa ini atau gunakan tombol Mode A di atas tabel.`
+                                            : isBeforeJoin
+                                              ? `${date}: Siswa baru masuk tgl ${st.effectiveJoinDate} (klik untuk mengisi manual)`
+                                              : `${date}${cellSit.code === 'TP' ? ' [TP: Tugas/Piket]' : ''}: ${status || 'Belum tercatat — klik untuk mengisi langsung'}${time ? ` (${time})` : ''}${note ? ` - ${note}` : ''}`
                                     }
                                   >
                                     <button
@@ -2632,7 +2770,10 @@ export const RiwayatView: React.FC = () => {
                             JUMLAH HADIR FISIK KELAS (H + T)
                           </td>
                           {meetingSummaryStats.map((ms) => {
-                            if ((ms.situation?.isNeutralNonKbm || ms.situation?.code === 'TP') && ms.total === 0) {
+                            if (
+                              (ms.situation?.isNeutralNonKbm && ms.total === 0) ||
+                              (ms.situation?.code === 'TP' && (tpSymbolOnlyReport || ms.total === 0))
+                            ) {
                               const meta = MEETING_SITUATION_META[ms.situation.code];
                               return (
                                 <td
@@ -2640,7 +2781,9 @@ export const RiwayatView: React.FC = () => {
                                   className="py-2.5 px-1 text-center border-r border-slate-800 bg-slate-900/40"
                                   title={
                                     ms.situation.code === 'TP'
-                                      ? `[TP] Tugas Mandiri — presensi siswa belum direkap (gunakan tombol Mode A di atas)`
+                                      ? tpSymbolOnlyReport
+                                        ? `[TP] Tugas Mandiri — ditampilkan seragam sebagai simbol TP saja`
+                                        : `[TP] Tugas Mandiri — presensi siswa belum direkap (gunakan tombol Mode A di atas)`
                                       : `[${meta.code}] ${meta.label} — Netral terhadap % kehadiran`
                                   }
                                 >
@@ -2657,12 +2800,12 @@ export const RiwayatView: React.FC = () => {
                               </td>
                             );
                           })}
-                          <td className="py-3 px-2 text-center text-emerald-400 font-mono bg-emerald-950/30 border-l border-slate-800">{totalHadir}</td>
-                          <td className="py-3 px-2 text-center text-amber-400 font-mono bg-amber-950/30 border-r border-slate-800">{totalTerlambat}</td>
-                          <td className="py-3 px-2 text-center text-purple-400 font-mono bg-purple-950/30 border-r border-slate-800">{totalSakit}</td>
-                          <td className="py-3 px-2 text-center text-sky-400 font-mono bg-sky-950/30 border-r border-slate-800">{totalIzin}</td>
-                          <td className="py-3 px-2 text-center text-rose-400 font-mono bg-rose-950/30 border-r border-slate-800">{totalAlpa}</td>
-                          <td className="py-3 px-3 text-center font-mono text-white bg-slate-950">{hadirPercentage}%</td>
+                          <td className="py-3 px-2 text-center text-emerald-400 font-mono bg-emerald-950/30 border-l border-slate-800">{reportTotalHadir}</td>
+                          <td className="py-3 px-2 text-center text-amber-400 font-mono bg-amber-950/30 border-r border-slate-800">{reportTotalTerlambat}</td>
+                          <td className="py-3 px-2 text-center text-purple-400 font-mono bg-purple-950/30 border-r border-slate-800">{reportTotalSakit}</td>
+                          <td className="py-3 px-2 text-center text-sky-400 font-mono bg-sky-950/30 border-r border-slate-800">{reportTotalIzin}</td>
+                          <td className="py-3 px-2 text-center text-rose-400 font-mono bg-rose-950/30 border-r border-slate-800">{reportTotalAlpa}</td>
+                          <td className="py-3 px-3 text-center font-mono text-white bg-slate-950">{reportHadirPercentage}%</td>
                         </tr>
                       </tfoot>
                     </table>
