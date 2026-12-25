@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { ClassGroup } from '../../types';
+import { RenameClassModal } from './RenameClassModal';
+import { BulkRenameClassesModal } from './BulkRenameClassesModal';
+import { loadRenameHistory } from '../../utils/classRenameHelper';
 import {
   Layers,
   Plus,
@@ -15,7 +18,9 @@ import {
   X,
   User,
   Wand2,
-  DownloadCloud
+  DownloadCloud,
+  ArrowRightLeft,
+  History
 } from 'lucide-react';
 
 type GradeFilter = 'ALL' | '10' | '11' | '12' | 'Lainnya' | 'ARCHIVED';
@@ -117,6 +122,13 @@ export const MasterRombelTab: React.FC = () => {
 
   // Modal Konfirmasi Hapus
   const [deletingItem, setDeletingItem] = useState<CombinedRombelItem | null>(null);
+
+  // Modal Ganti Nama Kelas Lintas Modul
+  const [renameTarget, setRenameTarget] = useState<{ oldName: string; suggestedNewName?: string } | null>(null);
+
+  // Modal Rapikan Banyak Kelas Sekaligus & Riwayat Undo
+  const [isBulkRenameOpen, setIsBulkRenameOpen] = useState(false);
+  const [renameHistoryCount, setRenameHistoryCount] = useState<number>(() => loadRenameHistory().length);
 
   const activeStudents = useMemo(
     () => students.filter(s => s.status !== 'Mutasi' && s.status !== 'Keluar' && s.status !== 'Lulus'),
@@ -283,6 +295,25 @@ export const MasterRombelTab: React.FC = () => {
       showToast('Nama rombel wajib diisi.', 'error');
       return;
     }
+
+    // Jika sedang mengedit rombel yang sudah terdaftar dan namanya berubah,
+    // simpan metadata lalu arahkan ke modal Ganti Nama Kelas aman (dengan pratinjau & merge guard).
+    if (editingGroup && cleanName !== editingGroup.name) {
+      updateClassGroup(editingGroup.id, {
+        name: editingGroup.name,
+        gradeLevel: formGrade,
+        specializationLabel: formSpec,
+        quota: formQuota,
+        homeroomTeacher: formTeacher,
+        academicYear: formYear
+      });
+      const oldName = editingGroup.name;
+      setIsFormOpen(false);
+      setEditingGroup(null);
+      setRenameTarget({ oldName, suggestedNewName: cleanName });
+      return;
+    }
+
     if (duplicateWarning?.type === 'exact') {
       showToast(`Rombel "${duplicateWarning.name}" sudah terdaftar. Gunakan nama lain.`, 'error');
       return;
@@ -406,6 +437,14 @@ export const MasterRombelTab: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setIsBulkRenameOpen(true)}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-500/30 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5 text-sky-400" />
+              <span>Rapikan Massal{renameHistoryCount > 0 ? ` (${renameHistoryCount})` : ''}</span>
+            </button>
             <button
               type="button"
               onClick={openPresetModal}
@@ -554,6 +593,15 @@ export const MasterRombelTab: React.FC = () => {
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
+                      onClick={() => setRenameTarget({ oldName: item.name })}
+                      className="p-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500 text-emerald-400 hover:text-slate-950 border border-emerald-500/25 transition-colors cursor-pointer"
+                      title="Ganti / Rapikan Nama Kelas (Sinkron Semua Modul)"
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => openEditRombel(item)}
                       className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors cursor-pointer"
                       title={item.isRegistered ? 'Edit Rombel' : 'Daftarkan & Edit'}
@@ -634,7 +682,9 @@ export const MasterRombelTab: React.FC = () => {
                   className="w-full bg-slate-950 border border-slate-800 text-white text-xs font-bold rounded-xl p-2.5 focus:outline-none focus:border-emerald-500"
                 />
                 <p className="text-[10px] text-slate-500 mt-1">
-                  Format bebas sesuai SK sekolah Anda (Romawi, angka, atau tambah nama jurusan).
+                  {editingGroup
+                    ? 'Jika nama diubah, sistem akan membuka pratinjau sinkronisasi otomatis ke Data Siswa, Presensi, Jurnal, Nilai, dan Jadwal.'
+                    : 'Format bebas sesuai SK sekolah Anda (Romawi, angka, atau tambah nama jurusan).'}
                 </p>
 
                 {duplicateWarning && (
@@ -932,6 +982,22 @@ export const MasterRombelTab: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Modal Ganti / Rapikan Nama Kelas Lintas Modul */}
+      <RenameClassModal
+        isOpen={Boolean(renameTarget)}
+        oldClassName={renameTarget?.oldName || ''}
+        suggestedNewName={renameTarget?.suggestedNewName}
+        onClose={() => setRenameTarget(null)}
+        onSuccess={() => setRenameHistoryCount(loadRenameHistory().length)}
+      />
+
+      {/* Modal Rapikan Banyak Kelas Sekaligus & Riwayat Undo */}
+      <BulkRenameClassesModal
+        isOpen={isBulkRenameOpen}
+        onClose={() => setIsBulkRenameOpen(false)}
+        onHistoryCountChange={setRenameHistoryCount}
+      />
     </div>
   );
 };

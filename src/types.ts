@@ -520,3 +520,80 @@ export interface SubMenuItem {
   iconName: string;
   badge?: string | number;
 }
+
+export interface RenameClassScopeOptions {
+  updateStudents: boolean;          // Default true (siswa aktif)
+  includeInactiveStudents: boolean; // Default true (ikutkan Lulus/Mutasi/Keluar bila sekadar rapikan typo nama kelas)
+  updateAttendance: boolean;        // Default true
+  updateJournals: boolean;          // Default true
+  updateGradeSheets: boolean;       // Default true (migrasi ID dokumen leger nilai aman)
+  updateSchedules: boolean;         // Default true
+  updateAnnouncements: boolean;     // Default true
+  updateSettingsP5: boolean;        // Default true
+  updateClassGroups: boolean;       // Default true (update / gabung Master Rombel)
+  updateLocalDraft: boolean;        // Default true (sinkronkan draft lokal pemetaan)
+}
+
+export interface RenameClassImpactSummary {
+  oldName: string;
+  newName: string;
+  isNoOp: boolean;
+  isCaseOnlyChange: boolean;
+  isMerge: boolean; // true jika nama baru sudah dipakai rombel/data lain
+  existingTargetGroupId?: string;
+  validationError?: string;
+  counts: {
+    activeStudents: number;
+    inactiveStudents: number;
+    attendance: number;
+    journals: number;
+    gradeSheets: number;
+    gradeSheetsToMerge: number;
+    schedules: number;
+    announcements: number;
+    settingsP5Keys: number;
+    classGroups: number;
+    localDraftRefs: number;
+  };
+  totalAffected: number;
+}
+
+export interface RenameClassResult {
+  success: boolean;
+  oldName: string;
+  newName: string;
+  isMerge: boolean;
+  updatedCounts: {
+    students: number;
+    attendance: number;
+    journals: number;
+    gradeSheets: number;
+    gradeSheetsMerged: number;
+    schedules: number;
+    announcements: number;
+    settingsP5Keys: number;
+    classGroups: number;
+    localDraftRefs: number;
+  };
+  totalUpdated: number;
+  message: string;
+}
+
+export interface RenameHistoryItem {
+  oldName: string;
+  newName: string;
+  isMerge: boolean;
+  totalUpdated: number;
+  scope: RenameClassScopeOptions;
+}
+
+export interface RenameHistoryBatch {
+  id: string;
+  timestamp: string;
+  executedBy?: string;
+  status: 'applied' | 'rolled_back';
+  rolledBackAt?: string;
+  items: RenameHistoryItem[];
+}
+
+

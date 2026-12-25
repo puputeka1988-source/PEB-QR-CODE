@@ -1,6 +1,6 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useMemo, useRef } from 'react';
 import { useTheme } from './ThemeContext';
-import { Student, StudentStatus, StudentClassHistoryEntry, ClassGroup, PromotionBatch, PromotionBatchEntry, PromotionTrackType, PromotionDecisionAction, AttendanceRecord, AppSettings, TabType, ToastNotification, AttendanceStatus, TeachingJournal, MeetingSituationCode, ThemeMode, ThemeAccent, ThemeFont, ThemeFontSize, ThemeContrastMode, ThemeFontWeight, AcademicYear, ClassGradeSheet, TeachingScheduleItem, Announcement, OfflineQueueItem, BiometricDeviceRecord, CloudAdminUser } from '../types';
+import { Student, StudentStatus, StudentClassHistoryEntry, ClassGroup, PromotionBatch, PromotionBatchEntry, PromotionTrackType, PromotionDecisionAction, AttendanceRecord, AppSettings, TabType, ToastNotification, AttendanceStatus, TeachingJournal, MeetingSituationCode, ThemeMode, ThemeAccent, ThemeFont, ThemeFontSize, ThemeContrastMode, ThemeFontWeight, AcademicYear, ClassGradeSheet, TeachingScheduleItem, Announcement, OfflineQueueItem, BiometricDeviceRecord, CloudAdminUser, RenameClassScopeOptions, RenameClassImpactSummary, RenameClassResult } from '../types';
 import { INITIAL_STUDENTS, generateSampleAttendance, INITIAL_ACADEMIC_YEARS, INITIAL_TEACHING_SCHEDULES, INITIAL_ANNOUNCEMENTS } from '../utils/sampleData';
 import { audioFeedback } from '../utils/audio';
 import { cleanDateFormat, cleanTimeFormat, sortStudents, formatIndonesianDayAndDate, getCurrentDateInTimezone, getCurrentTimeInTimezone, formatTimeWithTimezone, getTimezoneIana } from '../utils/formatters';
@@ -27,14 +27,24 @@ import {
   FullBackupPayload, createBackupPayload, downloadBackupJson, 
   saveAutoSnapshot, getAutoSnapshot 
 } from '../utils/backupRestore';
+import {
+  DEFAULT_RENAME_CLASS_SCOPE,
+  appendRenameHistoryEntry,
+  buildGradeSheetDocId,
+  classKeyLower,
+  computeRenameClassImpact,
+  isInactiveStudentStatus,
+  mergeGradeSheetData,
+  renameClassInKokurikulerMap,
+  renameClassInLocalDraft,
+  trimClassName
+} from '../utils/classRenameHelper';
 
 const generateId = () => 'id-' + Math.random().toString(36).substring(2, 9);
 const getTodayString = (tz?: 'WIB' | 'WITA' | 'WIT' | string) => getCurrentDateInTimezone(tz);
 
-export const getGradeSheetDocId = (kelas: string, semester: string, tahunAjaran: string): string => {
-  const raw = `grades_${kelas}_${semester}_${tahunAjaran}`;
-  return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
-};
+export const getGradeSheetDocId = (kelas: string, semester: string, tahunAjaran: string): string =>
+  buildGradeSheetDocId(kelas, semester, tahunAjaran);
 
 function sanitizeForFirestore<T extends Record<string, any>>(obj: T): T {
   const clean: any = {};
@@ -118,6 +128,8 @@ interface AppContextType {
   addClassGroupsBulk: (groups: Array<Omit<ClassGroup, 'id' | 'createdAt' | 'updatedAt'>>) => ClassGroup[];
   updateClassGroup: (id: string, updatedFields: Partial<ClassGroup>) => void;
   deleteClassGroup: (id: string) => void;
+  previewRenameClass: (oldName: string, newName: string, options?: Partial<RenameClassScopeOptions>) => RenameClassImpactSummary;
+  renameClassAcrossApp: (oldName: string, newName: string, options?: Partial<RenameClassScopeOptions>, meta?: { skipHistory?: boolean }) => Promise<RenameClassResult>;
   promotionBatches: PromotionBatch[];
   applyPromotionBatch: (params: {
     title: string;
@@ -3090,6 +3102,488 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   }, [students, promotionBatches, showToast, syncStudentsToSheets]);
 
+  // Pratinjau dampak penuh sebelum mengganti atau menggabungkan nama kelas lintas modul
+  const previewRenameClass = useCallback((
+    oldName: string,
+    newName: string,
+    options?: Partial<RenameClassScopeOptions>
+  ): RenameClassImpactSummary => {
+    return computeRenameClassImpact({
+      oldName,
+      newName,
+      options,
+      students,
+      attendance,
+      journals,
+      gradeSheets,
+      teachingSchedules,
+      announcements,
+      classGroups,
+      settings
+    });
+  }, [students, attendance, journals, gradeSheets, teachingSchedules, announcements, classGroups, settings]);
+
+  const studentsLatestRef = useRef<Student[]>(students);
+  studentsLatestRef.current = students;
+  const settingsLatestRef = useRef<AppSettings>(settings);
+  settingsLatestRef.current = settings;
+
+  // Mesin rename / rapikan nama kelas massal lintas modul (aman write-before-delete untuk leger nilai)
+  const renameClassAcrossApp = useCallback(async (
+    oldName: string,
+    newName: string,
+    options?: Partial<RenameClassScopeOptions>,
+    meta?: { skipHistory?: boolean }
+  ): Promise<RenameClassResult> => {
+    const opts: RenameClassScopeOptions = { ...DEFAULT_RENAME_CLASS_SCOPE, ...(options || {}) };
+    const impact = computeRenameClassImpact({
+      oldName,
+      newName,
+      options: opts,
+      students,
+      attendance,
+      journals,
+      gradeSheets,
+      teachingSchedules,
+      announcements,
+      classGroups,
+      settings
+    });
+
+    const emptyUpdated = {
+      students: 0,
+      attendance: 0,
+      journals: 0,
+      gradeSheets: 0,
+      gradeSheetsMerged: 0,
+      schedules: 0,
+      announcements: 0,
+      settingsP5Keys: 0,
+      classGroups: 0,
+      localDraftRefs: 0
+    };
+
+    if (impact.validationError) {
+      showToast(impact.validationError, 'error');
+      return {
+        success: false,
+        oldName: impact.oldName,
+        newName: impact.newName,
+        isMerge: false,
+        updatedCounts: emptyUpdated,
+        totalUpdated: 0,
+        message: impact.validationError
+      };
+    }
+
+    if (impact.isNoOp) {
+      const msg = 'Nama kelas baru sama persis dengan nama lama.';
+      return {
+        success: true,
+        oldName: impact.oldName,
+        newName: impact.newName,
+        isMerge: false,
+        updatedCounts: emptyUpdated,
+        totalUpdated: 0,
+        message: msg
+      };
+    }
+
+    const oldTrimmed = trimClassName(oldName);
+    const newTrimmed = trimClassName(newName);
+    const oldLower = classKeyLower(oldTrimmed);
+    const newLower = classKeyLower(newTrimmed);
+    const nowIso = new Date().toISOString();
+
+    const updatedCounts = { ...emptyUpdated };
+
+    try {
+      // 1. GRADE SHEETS — WAJIB WRITE-BEFORE-DELETE agar tidak ada satu pun nilai siswa yang hilang
+      let nextGradeSheets = gradeSheets;
+      if (opts.updateGradeSheets) {
+        const sheetsToWrite: ClassGradeSheet[] = [];
+        const docIdsToDelete: string[] = [];
+        const oldSheetIdSet = new Set<string>();
+        const targetById = new Map<string, ClassGradeSheet>();
+
+        gradeSheets.forEach(gs => {
+          const docId = gs.id || buildGradeSheetDocId(gs.kelas, gs.semester, gs.tahunAjaran);
+          targetById.set(docId, gs);
+        });
+
+        const updatedById = new Map<string, ClassGradeSheet>(targetById);
+
+        gradeSheets.forEach(gs => {
+          if (classKeyLower(gs.kelas) !== oldLower) return;
+          const oldId = gs.id || buildGradeSheetDocId(gs.kelas, gs.semester, gs.tahunAjaran);
+          const newId = buildGradeSheetDocId(newTrimmed, gs.semester, gs.tahunAjaran);
+          oldSheetIdSet.add(oldId);
+
+          const existingTarget = !impact.isCaseOnlyChange && newId !== oldId
+            ? updatedById.get(newId)
+            : undefined;
+
+          if (existingTarget && classKeyLower(existingTarget.kelas) === newLower) {
+            const merged = mergeGradeSheetData(gs, existingTarget, newTrimmed, newId);
+            updatedById.set(newId, merged);
+            sheetsToWrite.push(merged);
+            updatedCounts.gradeSheetsMerged += 1;
+          } else {
+            const migrated: ClassGradeSheet = {
+              ...gs,
+              id: newId,
+              kelas: newTrimmed,
+              updatedAt: nowIso
+            };
+            updatedById.set(newId, migrated);
+            sheetsToWrite.push(migrated);
+          }
+
+          if (newId !== oldId) {
+            updatedById.delete(oldId);
+            docIdsToDelete.push(oldId);
+          }
+          updatedCounts.gradeSheets += 1;
+        });
+
+        if (sheetsToWrite.length > 0) {
+          // Deduplikasi jika ada lebih dari satu source menuju ID baru yang sama
+          const uniqueWritesMap = new Map<string, ClassGradeSheet>();
+          sheetsToWrite.forEach(sh => uniqueWritesMap.set(sh.id, sh));
+          const uniqueWrites = Array.from(uniqueWritesMap.values());
+
+          await executeChunkedBatch(uniqueWrites, (batch, gs) => {
+            batch.set(doc(db, 'gradeSheets', gs.id), deepSanitizeForFirestore(gs));
+          }, 20, 'gradeSheets');
+
+          const uniqueDeletes = Array.from(new Set(docIdsToDelete)).filter(id => !uniqueWritesMap.has(id));
+          if (uniqueDeletes.length > 0) {
+            await executeChunkedBatch(uniqueDeletes, (batch, oldId) => {
+              batch.delete(doc(db, 'gradeSheets', oldId));
+            }, 20, 'gradeSheets');
+          }
+
+          setGradeSheets(prev => {
+            const nextById = new Map<string, ClassGradeSheet>(prev.map(s => [s.id, s]));
+            uniqueDeletes.forEach(id => nextById.delete(id));
+            uniqueWrites.forEach(sh => nextById.set(sh.id, sh));
+            const next = Array.from(nextById.values());
+            try {
+              localStorage.setItem('qr_presensi_grade_sheets_all', JSON.stringify(next));
+            } catch (e) {
+              console.warn('LocalStorage save warning for gradeSheets rename:', e);
+            }
+            return next;
+          });
+        }
+      }
+
+      // 2. MASTER ROMBEL (class_groups) — rename atau merge tanpa duplikasi
+      if (opts.updateClassGroups) {
+        const sourceGroups = classGroups.filter(g => classKeyLower(g.name) === oldLower);
+        if (sourceGroups.length > 0) {
+          const targetGroup = !impact.isCaseOnlyChange
+            ? classGroups.find(g => classKeyLower(g.name) === newLower && classKeyLower(g.name) !== oldLower)
+            : undefined;
+
+          let targetGroupRef: ClassGroup | undefined;
+          let removedGroupIds = new Set<string>();
+          let updatedGroupMap = new Map<string, ClassGroup>();
+
+          if (targetGroup) {
+            // Merge metadata kosong dari source ke target, lalu hapus source duplikat
+            const primarySource = sourceGroups[0];
+            const mergedTarget: ClassGroup = {
+              ...targetGroup,
+              specializationLabel: targetGroup.specializationLabel || primarySource.specializationLabel,
+              homeroomTeacher: targetGroup.homeroomTeacher || primarySource.homeroomTeacher,
+              academicYear: targetGroup.academicYear || primarySource.academicYear,
+              updatedAt: nowIso
+            };
+            await safeFirestoreWrite(
+              () => setDoc(doc(db, 'class_groups', mergedTarget.id), deepSanitizeForFirestore(mergedTarget), { merge: true }),
+              OperationType.UPDATE,
+              `class_groups/${mergedTarget.id}`
+            );
+
+            await executeChunkedBatch<ClassGroup>(sourceGroups, (batch, sg) => {
+              batch.delete(doc(db, 'class_groups', sg.id));
+            }, 20, 'class_groups');
+
+            targetGroupRef = mergedTarget;
+            removedGroupIds = new Set(sourceGroups.map(s => s.id));
+            updatedCounts.classGroups = sourceGroups.length;
+          } else {
+            const updatedGroups: ClassGroup[] = sourceGroups.map(sg => ({
+              ...sg,
+              name: newTrimmed,
+              updatedAt: nowIso
+            }));
+            await executeChunkedBatch<ClassGroup>(updatedGroups, (batch, ug) => {
+              batch.set(doc(db, 'class_groups', ug.id), deepSanitizeForFirestore(ug), { merge: true });
+            }, 20, 'class_groups');
+
+            updatedGroupMap = new Map<string, ClassGroup>(updatedGroups.map(ug => [ug.id, ug]));
+            updatedCounts.classGroups = updatedGroups.length;
+          }
+
+          setClassGroups(prev => {
+            const next = targetGroupRef
+              ? prev
+                  .filter(g => !removedGroupIds.has(g.id))
+                  .map(g => (g.id === targetGroupRef.id ? targetGroupRef : g))
+              : prev.map(g => updatedGroupMap.get(g.id) || g);
+            const sorted = next.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name, 'id', { numeric: true }));
+            try { localStorage.setItem('qr_presensi_class_groups', JSON.stringify(sorted)); } catch (e) { console.warn('LocalStorage save warning for classGroups rename:', e); }
+            return sorted;
+          });
+        }
+      }
+
+      // 3. DATA SISWA (students)
+      if (opts.updateStudents) {
+        const affectedStudents: Student[] = [];
+        const updatedMap = new Map<string, Student>();
+
+        students.forEach(s => {
+          if (classKeyLower(s.class) !== oldLower) return;
+          if (!opts.includeInactiveStudents && isInactiveStudentStatus(s.status)) return;
+          const updatedStudent: Student = {
+            ...s,
+            class: newTrimmed,
+            updatedAt: nowIso
+          };
+          affectedStudents.push(updatedStudent);
+          updatedMap.set(s.id, updatedStudent);
+        });
+
+        if (affectedStudents.length > 0) {
+          await executeChunkedBatch<Student>(affectedStudents, (batch, st) => {
+            batch.set(doc(db, 'students', st.id), deepSanitizeForFirestore(st), { merge: true });
+          }, 30, 'students');
+
+          const nextStudentsSnapshot = sortStudents(studentsLatestRef.current.map(s => updatedMap.get(s.id) || s));
+          studentsLatestRef.current = nextStudentsSnapshot;
+          setStudents(prev => {
+            const next = sortStudents(prev.map(s => updatedMap.get(s.id) || s));
+            try {
+              localStorage.setItem('qr_presensi_students', JSON.stringify(next));
+            } catch (e) {
+              console.warn('LocalStorage save warning for students rename:', e);
+            }
+            return next;
+          });
+          updatedCounts.students = affectedStudents.length;
+          syncStudentsToSheets(nextStudentsSnapshot);
+        }
+      }
+
+      // 4. RIWAYAT PRESENSI (attendance)
+      if (opts.updateAttendance) {
+        const affectedAttendance = attendance
+          .filter(a => classKeyLower(a.class) === oldLower)
+          .map(a => ({ ...a, class: newTrimmed }));
+
+        if (affectedAttendance.length > 0) {
+          await executeChunkedBatch<AttendanceRecord>(affectedAttendance, (batch, rec) => {
+            batch.set(doc(db, 'attendance', rec.id), sanitizeForFirestore(rec), { merge: true });
+          }, 40, 'attendance');
+
+          const updatedMap = new Map<string, AttendanceRecord>(affectedAttendance.map(a => [a.id, a]));
+          setAttendance(prev => {
+            const next = prev.map(a => updatedMap.get(a.id) || a);
+            try { localStorage.setItem('qr_presensi_attendance', JSON.stringify(next)); } catch (e) { console.warn('LocalStorage save warning for attendance rename:', e); }
+            return next;
+          });
+          updatedCounts.attendance = affectedAttendance.length;
+        }
+      }
+
+      // 5. JURNAL MENGAJAR (journals)
+      if (opts.updateJournals) {
+        const affectedJournals = journals
+          .filter(j => classKeyLower(j.kelas) === oldLower)
+          .map(j => ({ ...j, kelas: newTrimmed }));
+
+        if (affectedJournals.length > 0) {
+          await executeChunkedBatch<TeachingJournal>(affectedJournals, (batch, jr) => {
+            batch.set(doc(db, 'journals', jr.id), deepSanitizeForFirestore(jr), { merge: true });
+          }, 30, 'journals');
+
+          const updatedMap = new Map<string, TeachingJournal>(affectedJournals.map(j => [j.id, j]));
+          setJournals(prev => {
+            const next = prev.map(j => updatedMap.get(j.id) || j);
+            try { localStorage.setItem('qr_presensi_journals', JSON.stringify(next)); } catch (e) { console.warn('LocalStorage save warning for journals rename:', e); }
+            return next;
+          });
+          updatedCounts.journals = affectedJournals.length;
+        }
+      }
+
+      // 6. JADWAL MENGAJAR (teaching_schedules)
+      if (opts.updateSchedules) {
+        const affectedSchedules = teachingSchedules
+          .filter(sc => classKeyLower(sc.kelas) === oldLower)
+          .map(sc => ({ ...sc, kelas: newTrimmed }));
+
+        if (affectedSchedules.length > 0) {
+          await executeChunkedBatch<TeachingScheduleItem>(affectedSchedules, (batch, sc) => {
+            batch.set(doc(db, 'teaching_schedules', sc.id), deepSanitizeForFirestore(sc), { merge: true });
+          }, 30, 'teaching_schedules');
+
+          const updatedMap = new Map<string, TeachingScheduleItem>(affectedSchedules.map(sc => [sc.id, sc]));
+          setTeachingSchedules(prev => {
+            const next = prev.map(sc => updatedMap.get(sc.id) || sc);
+            try { localStorage.setItem('qr_presensi_teaching_schedules', JSON.stringify(next)); } catch (e) { console.warn('LocalStorage save warning for teaching_schedules rename:', e); }
+            return next;
+          });
+          updatedCounts.schedules = affectedSchedules.length;
+        }
+      }
+
+      // 7. PENGUMUMAN (announcements.targetClasses)
+      if (opts.updateAnnouncements) {
+        const affectedAnnouncements: Announcement[] = [];
+        announcements.forEach(ann => {
+          if (!Array.isArray(ann.targetClasses)) return;
+          if (!ann.targetClasses.some(c => classKeyLower(c) === oldLower)) return;
+          const nextTargets = Array.from(
+            new Set(ann.targetClasses.map(c => (classKeyLower(c) === oldLower ? newTrimmed : c)))
+          );
+          affectedAnnouncements.push({
+            ...ann,
+            targetClasses: nextTargets,
+            updatedAt: nowIso
+          });
+        });
+
+        if (affectedAnnouncements.length > 0) {
+          await executeChunkedBatch(affectedAnnouncements, (batch, ann) => {
+            batch.set(doc(db, 'announcements', ann.id), deepSanitizeForFirestore(ann), { merge: true });
+          }, 25, 'announcements');
+
+          const updatedMap = new Map<string, Announcement>(affectedAnnouncements.map(a => [a.id, a]));
+          setAnnouncements(prev => {
+            const next = prev.map(a => updatedMap.get(a.id) || a);
+            try { localStorage.setItem('qr_presensi_announcements', JSON.stringify(next)); } catch (e) { console.warn('LocalStorage save warning for announcements rename:', e); }
+            return next;
+          });
+          updatedCounts.announcements = affectedAnnouncements.length;
+        }
+      }
+
+      // 8. PENGATURAN KOKURIKULER / P5 (settings.classKokurikulerP5Map)
+      if (opts.updateSettingsP5 && settingsLatestRef.current.classKokurikulerP5Map) {
+        const { nextMap, changedKeys } = renameClassInKokurikulerMap(
+          settingsLatestRef.current.classKokurikulerP5Map,
+          oldTrimmed,
+          newTrimmed
+        );
+        if (changedKeys > 0) {
+          const nextSettingsSnapshot: AppSettings = {
+            ...settingsLatestRef.current,
+            classKokurikulerP5Map: nextMap
+          };
+          settingsLatestRef.current = nextSettingsSnapshot;
+          setSettings(prev => {
+            const { nextMap: mergedMap } = renameClassInKokurikulerMap(
+              prev.classKokurikulerP5Map,
+              oldTrimmed,
+              newTrimmed
+            );
+            const next: AppSettings = {
+              ...prev,
+              classKokurikulerP5Map: mergedMap
+            };
+            try {
+              localStorage.setItem('qr_presensi_settings', JSON.stringify(next));
+            } catch (e) {
+              console.warn('LocalStorage save warning for settings P5 rename:', e);
+            }
+            return next;
+          });
+          updatedCounts.settingsP5Keys = changedKeys;
+          await safeFirestoreWrite(
+            () => setDoc(doc(db, 'settings', 'app_settings'), deepSanitizeForFirestore(nextSettingsSnapshot), { merge: true }),
+            OperationType.UPDATE,
+            'settings/app_settings'
+          );
+          syncSettingsToSheets(nextSettingsSnapshot);
+        }
+      }
+
+      // 9. DRAFT PEMETAAN LOKAL (localStorage)
+      if (opts.updateLocalDraft) {
+        updatedCounts.localDraftRefs = renameClassInLocalDraft(oldTrimmed, newTrimmed);
+      }
+
+      const totalUpdated =
+        updatedCounts.students +
+        updatedCounts.attendance +
+        updatedCounts.journals +
+        updatedCounts.gradeSheets +
+        updatedCounts.schedules +
+        updatedCounts.announcements +
+        updatedCounts.settingsP5Keys +
+        updatedCounts.classGroups +
+        updatedCounts.localDraftRefs;
+
+      if (!meta?.skipHistory && totalUpdated > 0) {
+        appendRenameHistoryEntry({
+          executedBy: settings?.namaGuru || 'Administrator',
+          items: [
+            {
+              oldName: oldTrimmed,
+              newName: newTrimmed,
+              isMerge: impact.isMerge,
+              totalUpdated,
+              scope: opts
+            }
+          ]
+        });
+      }
+
+      const msg = impact.isMerge
+        ? `Kelas "${oldTrimmed}" berhasil digabungkan ke "${newTrimmed}" (${totalUpdated} data disinkronkan dengan aman).`
+        : `Nama kelas "${oldTrimmed}" berhasil diubah menjadi "${newTrimmed}" (${totalUpdated} data disinkronkan tanpa kehilangan riwayat).`;
+      showToast(msg, 'success');
+
+      return {
+        success: true,
+        oldName: oldTrimmed,
+        newName: newTrimmed,
+        isMerge: impact.isMerge,
+        updatedCounts,
+        totalUpdated,
+        message: msg
+      };
+    } catch (err: any) {
+      const msg = `Gagal mengganti nama kelas "${oldTrimmed}": ${err?.message || 'Terjadi kesalahan'}`;
+      showToast(msg, 'error');
+      return {
+        success: false,
+        oldName: oldTrimmed,
+        newName: newTrimmed,
+        isMerge: impact.isMerge,
+        updatedCounts,
+        totalUpdated: 0,
+        message: msg
+      };
+    }
+  }, [
+    students,
+    attendance,
+    journals,
+    gradeSheets,
+    teachingSchedules,
+    announcements,
+    classGroups,
+    settings,
+    showToast,
+    syncStudentsToSheets,
+    syncSettingsToSheets
+  ]);
+
   const updateStudentStatus = useCallback((
     id: string,
     status: StudentStatus,
@@ -4514,6 +5008,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       addClassGroupsBulk,
       updateClassGroup,
       deleteClassGroup,
+      previewRenameClass,
+      renameClassAcrossApp,
       promotionBatches,
       applyPromotionBatch,
       rollbackPromotionBatch,

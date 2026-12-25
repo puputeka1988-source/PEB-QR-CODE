@@ -22,6 +22,7 @@ import { buildPresensiModelAFullHtml } from '../utils/presensiCetakModelA';
 import { printHtmlDocument } from '../utils/printHelper';
 import { detectClassMeetings } from '../utils/meetingDetector';
 import { cleanDateFormat } from '../utils/formatters';
+import { RenameClassModal } from './rombel/RenameClassModal';
 
 export const SiswaView: React.FC = () => {
   const { 
@@ -40,6 +41,9 @@ export const SiswaView: React.FC = () => {
   const [isCetakPresensiModalOpen, setIsCetakPresensiModalOpen] = useState(false);
   const [targetClassForPrint, setTargetClassForPrint] = useState<string>('');
   const [targetMeetingCount, setTargetMeetingCount] = useState<number>(16);
+
+  // Rename Class Modal State (Pintasan dari filter kelas Data Siswa)
+  const [isRenameClassModalOpen, setIsRenameClassModalOpen] = useState(false);
 
   // Multi-Selection State for Bulk Deletion and Actions
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
@@ -774,6 +778,19 @@ export const SiswaView: React.FC = () => {
                 ))}
               </div>
 
+              {/* Pintasan Ganti Nama Kelas saat 1 kelas spesifik dipilih */}
+              {selectedClass !== 'SEMUA' && (
+                <button
+                  type="button"
+                  onClick={() => setIsRenameClassModalOpen(true)}
+                  className="bg-slate-800 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 font-bold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer shrink-0 whitespace-nowrap ml-auto"
+                  title={`Ganti / rapikan nama kelas "${selectedClass}" di seluruh modul`}
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                  <span>Ganti Nama Kelas</span>
+                </button>
+              )}
+
               {/* Tombol Cetak Presensi Kelas */}
               <button
                 type="button"
@@ -781,7 +798,7 @@ export const SiswaView: React.FC = () => {
                   setTargetClassForPrint(selectedClass !== 'SEMUA' ? selectedClass : (availableClasses[0] || ''));
                   setIsCetakPresensiModalOpen(true);
                 }}
-                className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs px-3.5 py-1.5 rounded-xl shadow-md shadow-emerald-500/20 flex items-center gap-1.5 transition-all cursor-pointer shrink-0 whitespace-nowrap ml-auto"
+                className={`bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs px-3.5 py-1.5 rounded-xl shadow-md shadow-emerald-500/20 flex items-center gap-1.5 transition-all cursor-pointer shrink-0 whitespace-nowrap ${selectedClass === 'SEMUA' ? 'ml-auto' : ''}`}
                 title="Cetak Blangko Presensi Kelas Model A (F4 Portrait) untuk administrasi fisik"
               >
                 <Printer className="w-3.5 h-3.5 stroke-[2.5]" />
@@ -1773,6 +1790,14 @@ export const SiswaView: React.FC = () => {
           </div>
         )}
       </AnimatePresence>
+
+      {/* Modal Ganti Nama Kelas Lintas Modul (Pintasan dari Data Siswa) */}
+      <RenameClassModal
+        isOpen={isRenameClassModalOpen && selectedClass !== 'SEMUA'}
+        oldClassName={selectedClass !== 'SEMUA' ? selectedClass : ''}
+        onClose={() => setIsRenameClassModalOpen(false)}
+        onSuccess={(renamedTo) => setSelectedClass(renamedTo)}
+      />
 
     </div>
   );
