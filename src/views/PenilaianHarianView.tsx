@@ -605,47 +605,118 @@ export const PenilaianHarianView: React.FC = () => {
     { id: 'uas', label: 'Penilaian Akhir Semester', shortLabel: 'PAS / SAS' },
   ];
 
-  // Export to CSV
-  const handleExportCSV = () => {
+  // Export to CSV (mendukung filter kolom aktif dari menu Cetak Rekap Nilai Resmi)
+  const handleExportCSV = (exportOptions?: {
+    activeUhIndices?: number[];
+    showUTS?: boolean;
+    showUAS?: boolean;
+    onlyFilled?: boolean;
+  }) => {
     if (classStudents.length === 0) {
       showToast('Tidak ada data siswa untuk diekspor.', 'warning');
       return;
     }
 
+    const csvEscape = (val: unknown): string => {
+      if (val === undefined || val === null) return '';
+      const str = String(val);
+      if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    };
+
+    const csvGrade = (val: unknown): string => {
+      if (val === undefined || val === null) return '';
+      const str = String(val).trim();
+      return str;
+    };
+
+    const uhList = exportOptions?.activeUhIndices ?? [1, 2, 3, 4, 5, 6];
+    const includeUTS = exportOptions?.showUTS ?? true;
+    const includeUAS = exportOptions?.showUAS ?? true;
+
     let csv = `DAFTAR NILAI HARIAN SISWA\n`;
-    csv += `Sekolah,${settings.sekolah}\n`;
-    csv += `Kelas,${selectedClass}\n`;
-    csv += `Semester,${semester}\n`;
-    csv += `Tahun Ajaran,${tahunAjaran}\n`;
-    csv += `Mata Pelajaran,${mapel}\n\n`;
+    csv += `Sekolah,${csvEscape(settings.sekolah)}\n`;
+    csv += `Kelas,${csvEscape(selectedClass)}\n`;
+    csv += `Semester,${csvEscape(semester)}\n`;
+    csv += `Tahun Ajaran,${csvEscape(tahunAjaran)}\n`;
+    csv += `Mata Pelajaran,${csvEscape(mapel)}\n`;
+    if (exportOptions?.onlyFilled) {
+      csv += `Mode Ekspor,Hanya Kolom Terisi (${uhList.length} UH${includeUTS ? ', UTS' : ''}${includeUAS ? ', UAS' : ''})\n`;
+    }
+    csv += `\n`;
 
     // Headers
-    csv += `NO,NAMA SISWA,L/P,UH 1,UH 2,UH 3,UH 4,UH 5,UH 6,NILAI UTS,NILAI UAS,NILAI AKHIR\n`;
-    csv += `,,TANGGAL,${formatDateDMY(uhMeta[1].date) || '-'},${formatDateDMY(uhMeta[2].date) || '-'},${formatDateDMY(uhMeta[3].date) || '-'},${formatDateDMY(uhMeta[4].date) || '-'},${formatDateDMY(uhMeta[5].date) || '-'},${formatDateDMY(uhMeta[6].date) || '-'},${formatDateDMY(ptsDate) || '-'},${formatDateDMY(pasDate) || '-'}\n`;
-    csv += `,,MATERI,${uhMeta[1].materi || '-'},${uhMeta[2].materi || '-'},${uhMeta[3].materi || '-'},${uhMeta[4].materi || '-'},${uhMeta[5].materi || '-'},${uhMeta[6].materi || '-'},Tengah Semester,Akhir Semester\n`;
+    const headerCols = [
+      'NO',
+      'NAMA SISWA',
+      'L/P',
+      ...uhList.map(i => `UH ${i}`),
+      ...(includeUTS ? ['NILAI UTS'] : []),
+      ...(includeUAS ? ['NILAI UAS'] : []),
+      'NILAI AKHIR'
+    ];
+    const dateCols = [
+      '',
+      '',
+      'TANGGAL',
+      ...uhList.map(i => formatDateDMY(uhMeta[i]?.date) || '-'),
+      ...(includeUTS ? [formatDateDMY(ptsDate) || '-'] : []),
+      ...(includeUAS ? [formatDateDMY(pasDate) || '-'] : []),
+      ''
+    ];
+    const materiCols = [
+      '',
+      '',
+      'MATERI',
+      ...uhList.map(i => uhMeta[i]?.materi || '-'),
+      ...(includeUTS ? ['Tengah Semester'] : []),
+      ...(includeUAS ? ['Akhir Semester'] : []),
+      ''
+    ];
+
+    csv += `${headerCols.map(csvEscape).join(',')}\n`;
+    csv += `${dateCols.map(csvEscape).join(',')}\n`;
+    csv += `${materiCols.map(csvEscape).join(',')}\n`;
 
     classStudents.forEach((student, idx) => {
       const g = studentGrades[student.id] || {};
-      csv += `${idx + 1},"${student.name}",${student.gender || 'L'},${g.uh1 || ''},${g.uh2 || ''},${g.uh3 || ''},${g.uh4 || ''},${g.uh5 || ''},${g.uh6 || ''},${g.uts || ''},${g.uas || ''},${g.finalGrade || ''}\n`;
+      const rowCols = [
+        idx + 1,
+        student.name,
+        student.gender || 'L',
+        ...uhList.map(i => csvGrade(g[`uh${i}` as 'uh1' | 'uh2' | 'uh3' | 'uh4' | 'uh5' | 'uh6'])),
+        ...(includeUTS ? [csvGrade(g.uts)] : []),
+        ...(includeUAS ? [csvGrade(g.uas)] : []),
+        csvGrade(g.finalGrade)
+      ];
+      csv += `${rowCols.map(csvEscape).join(',')}\n`;
     });
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `Daftar_Nilai_Harian_${selectedClass.replace(/\s+/g, '_')}_${semester}_${tahunAjaran.replace('/', '-')}.csv`);
+    const modeSuffix = exportOptions?.onlyFilled ? '_KolomAktif' : '';
+    link.setAttribute('download', `Daftar_Nilai_Harian_${selectedClass.replace(/\s+/g, '_')}_${semester}_${tahunAjaran.replace('/', '-')}${modeSuffix}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    showToast('File CSV Nilai Harian berhasil diunduh.', 'success');
+    showToast(
+      exportOptions?.onlyFilled
+        ? 'File CSV (sesuai kolom aktif) berhasil diunduh.'
+        : 'File CSV Nilai Harian berhasil diunduh.',
+      'success'
+    );
   };
 
   // Print Action with Universal Fallback
-  const handleTriggerPrint = () => {
-    showToast('Menyiapkan dokumen Nilai Harian...', 'info');
+  const handleTriggerPrint = (orientation: 'portrait' | 'landscape' = 'landscape') => {
+    showToast(`Menyiapkan dokumen Nilai Harian (${orientation === 'portrait' ? 'Portrait' : 'Landscape'})...`, 'info');
     printElementById('printable-nilai-area', {
       title: `Daftar Nilai Harian Siswa - ${selectedClass}`,
-      orientation: 'landscape',
+      orientation,
       pageMargin: '8mm'
     });
   };
@@ -1123,7 +1194,7 @@ export const PenilaianHarianView: React.FC = () => {
 
               <div className="flex items-center gap-2">
                 <button
-                  onClick={handleExportCSV}
+                  onClick={() => handleExportCSV()}
                   className="bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold px-3 py-1.5 rounded-xl border border-slate-700 transition-colors cursor-pointer flex items-center gap-1.5"
                 >
                   <Download className="w-3.5 h-3.5 text-sky-400" />
