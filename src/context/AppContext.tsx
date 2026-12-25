@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useMemo } from 'react';
 import { useTheme } from './ThemeContext';
-import { Student, StudentStatus, AttendanceRecord, AppSettings, TabType, ToastNotification, AttendanceStatus, TeachingJournal, MeetingSituationCode, ThemeMode, ThemeAccent, ThemeFont, ThemeFontSize, ThemeContrastMode, ThemeFontWeight, AcademicYear, ClassGradeSheet, TeachingScheduleItem, Announcement, OfflineQueueItem, BiometricDeviceRecord, CloudAdminUser } from '../types';
+import { Student, StudentStatus, StudentClassHistoryEntry, ClassGroup, PromotionBatch, PromotionBatchEntry, PromotionTrackType, PromotionDecisionAction, AttendanceRecord, AppSettings, TabType, ToastNotification, AttendanceStatus, TeachingJournal, MeetingSituationCode, ThemeMode, ThemeAccent, ThemeFont, ThemeFontSize, ThemeContrastMode, ThemeFontWeight, AcademicYear, ClassGradeSheet, TeachingScheduleItem, Announcement, OfflineQueueItem, BiometricDeviceRecord, CloudAdminUser } from '../types';
 import { INITIAL_STUDENTS, generateSampleAttendance, INITIAL_ACADEMIC_YEARS, INITIAL_TEACHING_SCHEDULES, INITIAL_ANNOUNCEMENTS } from '../utils/sampleData';
 import { audioFeedback } from '../utils/audio';
 import { cleanDateFormat, cleanTimeFormat, sortStudents, formatIndonesianDayAndDate, getCurrentDateInTimezone, getCurrentTimeInTimezone, formatTimeWithTimezone, getTimezoneIana } from '../utils/formatters';
@@ -109,10 +109,34 @@ interface AppContextType {
   openBackfillForStudent: (studentId: string) => void;
   addStudent: (newStudent: Omit<Student, 'id'>) => Student;
   addStudentsBulk: (newStudents: Omit<Student, 'id'>[]) => number;
-  updateStudent: (id: string, updated: Partial<Student>) => void;
+  updateStudent: (id: string, updated: Partial<Student>, options?: { cascadeAttendance?: boolean }) => void;
   updateStudentStatus: (id: string, status: StudentStatus, statusReason?: string, statusDate?: string) => void;
   deleteStudent: (id: string) => void;
   deleteStudentsBulk: (ids: string[]) => void;
+  classGroups: ClassGroup[];
+  addClassGroup: (group: Omit<ClassGroup, 'id' | 'createdAt' | 'updatedAt'>) => ClassGroup;
+  addClassGroupsBulk: (groups: Array<Omit<ClassGroup, 'id' | 'createdAt' | 'updatedAt'>>) => ClassGroup[];
+  updateClassGroup: (id: string, updatedFields: Partial<ClassGroup>) => void;
+  deleteClassGroup: (id: string) => void;
+  promotionBatches: PromotionBatch[];
+  applyPromotionBatch: (params: {
+    title: string;
+    track: PromotionTrackType;
+    fromAcademicYear: string;
+    toAcademicYear: string;
+    toSemester?: string;
+    effectiveDate: string;
+    decisions: Array<{
+      studentId: string;
+      action: PromotionDecisionAction;
+      toClass: string;
+      specializationLabel?: string;
+      note?: string;
+    }>;
+    updateEffectiveJoinDate?: boolean;
+    notes?: string;
+  }) => Promise<{ success: boolean; batch?: PromotionBatch; affectedCount: number; message: string }>;
+  rollbackPromotionBatch: (batchId: string) => Promise<{ success: boolean; restoredCount: number; message: string }>;
   deleteAttendance: (id: string) => void;
   clearAttendanceForClassAndDate: (targetDate: string, targetKelas: string) => { count: number; success: boolean };
   updateAttendanceStatus: (id: string, newStatus: AttendanceStatus, note?: string) => void;
@@ -446,10 +470,36 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return INITIAL_ANNOUNCEMENTS;
   });
 
+  const [classGroups, setClassGroups] = useState<ClassGroup[]>(() => {
+    try {
+      const saved = localStorage.getItem('qr_presensi_class_groups');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {
+      console.error('Failed to parse classGroups from localStorage:', e);
+    }
+    return [];
+  });
+
+  const [promotionBatches, setPromotionBatches] = useState<PromotionBatch[]>(() => {
+    try {
+      const saved = localStorage.getItem('qr_presensi_promotion_batches');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {
+      console.error('Failed to parse promotionBatches from localStorage:', e);
+    }
+    return [];
+  });
+
   const [activeTab, setActiveTabState] = useState<TabType>(() => {
     try {
       const saved = localStorage.getItem('qr_presensi_active_tab') as TabType;
-      const validTabs: TabType[] = ['Dashboard', 'Siswa', 'Kartu QR', 'Riwayat', 'Pengumuman', 'Jadwal Mengajar', 'Jurnal Mengajar', 'Penilaian Harian', 'Pusat Cetak', 'Pengaturan'];
+      const validTabs: TabType[] = ['Dashboard', 'Siswa', 'Rombel & Promosi', 'Kartu QR', 'Riwayat', 'Pengumuman', 'Jadwal Mengajar', 'Jurnal Mengajar', 'Penilaian Harian', 'Pusat Cetak', 'Pengaturan'];
       if (saved && validTabs.includes(saved)) {
         return saved;
       }
@@ -506,6 +556,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const DEFAULT_SUB_TABS: Record<TabType, string> = {
     'Dashboard': 'ringkasan',
     'Siswa': 'daftar',
+    'Rombel & Promosi': 'master-rombel',
     'Kartu QR': 'cetak-massal',
     'Riwayat': 'log-presensi',
     'Pengumuman': 'daftar-pengumuman',
@@ -698,6 +749,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   }, [announcements]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('qr_presensi_class_groups', JSON.stringify(classGroups));
+    } catch (e) {
+      console.error('Failed to save classGroups to localStorage:', e);
+    }
+  }, [classGroups]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('qr_presensi_promotion_batches', JSON.stringify(promotionBatches));
+    } catch (e) {
+      console.error('Failed to save promotionBatches to localStorage:', e);
+    }
+  }, [promotionBatches]);
+
   // ---------------------------------------------------------------------------
   // FIREBASE FIRESTORE REAL-TIME SYNCHRONIZATION LISTENERS
   // ---------------------------------------------------------------------------
@@ -817,6 +884,26 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     }, err => handleFirestoreError(err, OperationType.GET, 'announcements'));
 
+    // 9. Class Groups (Master Rombel) Real-time Listener
+    const unsubClassGroups = onSnapshot(collection(db, 'class_groups'), snapshot => {
+      const loaded: ClassGroup[] = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as ClassGroup));
+      loaded.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name, 'id', { numeric: true }));
+      setClassGroups(loaded);
+      try {
+        localStorage.setItem('qr_presensi_class_groups', JSON.stringify(loaded));
+      } catch (e) {}
+    }, err => handleFirestoreError(err, OperationType.GET, 'class_groups'));
+
+    // 10. Promotion Batches Real-time Listener
+    const unsubPromotionBatches = onSnapshot(collection(db, 'promotion_batches'), snapshot => {
+      const loaded: PromotionBatch[] = snapshot.docs.map(d => ({ id: d.id, ...d.data() } as PromotionBatch));
+      loaded.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      setPromotionBatches(loaded);
+      try {
+        localStorage.setItem('qr_presensi_promotion_batches', JSON.stringify(loaded));
+      } catch (e) {}
+    }, err => handleFirestoreError(err, OperationType.GET, 'promotion_batches'));
+
     return () => {
       unsubStudents();
       unsubAttendance();
@@ -826,6 +913,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       unsubGradeSheets();
       unsubSchedules();
       unsubAnnouncements();
+      unsubClassGroups();
+      unsubPromotionBatches();
     };
   }, []);
 
@@ -1044,7 +1133,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (e) {}
     try {
       const savedTab = localStorage.getItem('qr_presensi_active_tab') as TabType;
-      const validTabs: TabType[] = ['Dashboard', 'Siswa', 'Kartu QR', 'Riwayat', 'Pengumuman', 'Jadwal Mengajar', 'Jurnal Mengajar', 'Penilaian Harian', 'Pusat Cetak', 'Pengaturan'];
+      const validTabs: TabType[] = ['Dashboard', 'Siswa', 'Rombel & Promosi', 'Kartu QR', 'Riwayat', 'Pengumuman', 'Jadwal Mengajar', 'Jurnal Mengajar', 'Penilaian Harian', 'Pusat Cetak', 'Pengaturan'];
       if (savedTab && validTabs.includes(savedTab)) {
         setActiveTab(savedTab);
       } else {
@@ -2564,10 +2653,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return prepared.length;
   }, [students, showToast, syncStudentsToSheets]);
 
-  const updateStudent = useCallback((id: string, updatedFields: Partial<Student>) => {
+  const updateStudent = useCallback((id: string, updatedFields: Partial<Student>, options?: { cascadeAttendance?: boolean }) => {
     const existingStudent = students.find(s => s.id === id);
     if (!existingStudent) return;
 
+    const shouldCascadeAttendance = options?.cascadeAttendance !== false;
     const mergedStudent: Student = { ...existingStudent, ...updatedFields };
     const newStudents = sortStudents(students.map(s => s.id === id ? mergedStudent : s));
     
@@ -2579,13 +2669,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
 
     safeFirestoreWrite(
-      () => setDoc(doc(db, 'students', id), sanitizeForFirestore(mergedStudent), { merge: true }),
+      () => setDoc(doc(db, 'students', id), deepSanitizeForFirestore(mergedStudent), { merge: true }),
       OperationType.UPDATE,
       `students/${id}`
     );
 
-    // If class, name, or nisn was updated, cascade to all attendance records of this student
-    if (updatedFields.class !== undefined || updatedFields.name !== undefined || updatedFields.nisn !== undefined) {
+    // If class, name, or nisn was updated, cascade to attendance only when explicitly allowed (default true for typo corrections; false for official promotions)
+    if (shouldCascadeAttendance && (updatedFields.class !== undefined || updatedFields.name !== undefined || updatedFields.nisn !== undefined)) {
       const newClass = updatedFields.class !== undefined ? updatedFields.class : existingStudent.class;
       const newName = updatedFields.name !== undefined ? updatedFields.name : existingStudent.name;
       const newNisn = updatedFields.nisn !== undefined ? updatedFields.nisn : existingStudent.nisn;
@@ -2636,6 +2726,369 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     syncStudentsToSheets(newStudents);
     showToast(`Data siswa "${mergedStudent.name}" berhasil diperbarui.`, 'success');
   }, [students, attendance, selectedStudentForCard, showToast, syncStudentsToSheets]);
+
+  // ---------------------------------------------------------------------------
+  // MASTER ROMBEL (CLASS GROUPS) & SAFE PROMOTION ENGINE (TAHAP 1)
+  // ---------------------------------------------------------------------------
+  const addClassGroup = useCallback((group: Omit<ClassGroup, 'id' | 'createdAt' | 'updatedAt'>): ClassGroup => {
+    const nowIso = new Date().toISOString();
+    const id = `cg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    const newGroup: ClassGroup = {
+      ...group,
+      id,
+      name: (group.name || '').trim().slice(0, 50),
+      specializationLabel: group.specializationLabel?.trim().slice(0, 120) || undefined,
+      homeroomTeacher: group.homeroomTeacher?.trim().slice(0, 150) || undefined,
+      academicYear: group.academicYear?.trim().slice(0, 50) || undefined,
+      quota: typeof group.quota === 'number' && group.quota >= 1 ? Math.min(200, Math.round(group.quota)) : 36,
+      isArchived: Boolean(group.isArchived),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const next = [...classGroups, newGroup].sort(
+      (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name, 'id', { numeric: true })
+    );
+    setClassGroups(next);
+    safeFirestoreWrite(
+      () => setDoc(doc(db, 'class_groups', id), deepSanitizeForFirestore(newGroup)),
+      OperationType.CREATE,
+      `class_groups/${id}`
+    );
+    showToast(`Rombel "${newGroup.name}" berhasil ditambahkan.`, 'success');
+    return newGroup;
+  }, [classGroups, showToast]);
+
+  const addClassGroupsBulk = useCallback((groups: Array<Omit<ClassGroup, 'id' | 'createdAt' | 'updatedAt'>>): ClassGroup[] => {
+    const nowIso = new Date().toISOString();
+    const created: ClassGroup[] = groups
+      .filter(g => g.name && g.name.trim().length > 0)
+      .map((g, idx) => ({
+        ...g,
+        id: `cg-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+        name: g.name.trim().slice(0, 50),
+        specializationLabel: g.specializationLabel?.trim().slice(0, 120) || undefined,
+        homeroomTeacher: g.homeroomTeacher?.trim().slice(0, 150) || undefined,
+        academicYear: g.academicYear?.trim().slice(0, 50) || undefined,
+        quota: typeof g.quota === 'number' && g.quota >= 1 ? Math.min(200, Math.round(g.quota)) : 36,
+        isArchived: Boolean(g.isArchived),
+        createdAt: nowIso,
+        updatedAt: nowIso
+      }));
+
+    if (created.length === 0) return [];
+    const next = [...classGroups, ...created].sort(
+      (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name, 'id', { numeric: true })
+    );
+    setClassGroups(next);
+    executeChunkedBatch(created, (batch, cg) => {
+      batch.set(doc(db, 'class_groups', cg.id), deepSanitizeForFirestore(cg));
+    }, 30, 'class_groups');
+    showToast(`${created.length} rombel berhasil ditambahkan sekaligus.`, 'success');
+    return created;
+  }, [classGroups, showToast]);
+
+  const updateClassGroup = useCallback((id: string, updatedFields: Partial<ClassGroup>) => {
+    const existing = classGroups.find(g => g.id === id);
+    if (!existing) return;
+    const merged: ClassGroup = {
+      ...existing,
+      ...updatedFields,
+      id: existing.id,
+      createdAt: existing.createdAt,
+      name: (updatedFields.name ?? existing.name).trim().slice(0, 50),
+      specializationLabel: updatedFields.specializationLabel !== undefined
+        ? (updatedFields.specializationLabel.trim().slice(0, 120) || undefined)
+        : existing.specializationLabel,
+      homeroomTeacher: updatedFields.homeroomTeacher !== undefined
+        ? (updatedFields.homeroomTeacher.trim().slice(0, 150) || undefined)
+        : existing.homeroomTeacher,
+      quota: updatedFields.quota !== undefined
+        ? Math.max(1, Math.min(200, Math.round(updatedFields.quota)))
+        : existing.quota,
+      updatedAt: new Date().toISOString()
+    };
+
+    const next = classGroups
+      .map(g => (g.id === id ? merged : g))
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name, 'id', { numeric: true }));
+    setClassGroups(next);
+    safeFirestoreWrite(
+      () => setDoc(doc(db, 'class_groups', id), deepSanitizeForFirestore(merged), { merge: true }),
+      OperationType.UPDATE,
+      `class_groups/${id}`
+    );
+    showToast(`Rombel "${merged.name}" berhasil diperbarui.`, 'success');
+  }, [classGroups, showToast]);
+
+  const deleteClassGroup = useCallback((id: string) => {
+    const target = classGroups.find(g => g.id === id);
+    if (!target) return;
+    const next = classGroups.filter(g => g.id !== id);
+    setClassGroups(next);
+    safeFirestoreWrite(
+      () => deleteDoc(doc(db, 'class_groups', id)),
+      OperationType.DELETE,
+      `class_groups/${id}`
+    );
+    showToast(`Rombel "${target.name}" berhasil dihapus dari Master Rombel.`, 'info');
+  }, [classGroups, showToast]);
+
+  // Eksekusi promosi/kenaikan kelas aman: TIDAK PERNAH menimpa riwayat attendance.class masa lalu
+  const applyPromotionBatch = useCallback(async (params: {
+    title: string;
+    track: PromotionTrackType;
+    fromAcademicYear: string;
+    toAcademicYear: string;
+    toSemester?: string;
+    effectiveDate: string;
+    decisions: Array<{
+      studentId: string;
+      action: PromotionDecisionAction;
+      toClass: string;
+      specializationLabel?: string;
+      note?: string;
+    }>;
+    updateEffectiveJoinDate?: boolean;
+    notes?: string;
+  }): Promise<{ success: boolean; batch?: PromotionBatch; affectedCount: number; message: string }> => {
+    try {
+      const cleanEffectiveDate = cleanDateFormat(params.effectiveDate) || getTodayString(settings?.timezone);
+      const nowIso = new Date().toISOString();
+      const batchId = `pb-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+      const studentMap = new Map<string, Student>(students.map(s => [s.id, s]));
+
+      const entries: PromotionBatchEntry[] = [];
+      const updatedStudentsMap = new Map<string, Student>();
+      const summaryCounts = { naik: 0, tinggal: 0, lulus: 0, pindah: 0, lainnya: 0 };
+
+      for (const dec of params.decisions) {
+        const st = studentMap.get(dec.studentId);
+        if (!st) continue;
+
+        const fromClass = st.class;
+        const fromStatus: StudentStatus = st.status || 'Aktif';
+        const targetClass = (dec.toClass || fromClass).trim().slice(0, 50);
+
+        let toStatus: StudentStatus = 'Aktif';
+        let historyAction: StudentClassHistoryEntry['action'] = 'naik';
+        let badge: string | undefined = st.promotionBadge;
+        let nextEffectiveJoin = st.effectiveJoinDate;
+
+        if (dec.action === 'lulus') {
+          toStatus = 'Lulus';
+          historyAction = 'lulus';
+          badge = `Lulus T.A. ${params.fromAcademicYear}`;
+          summaryCounts.lulus += 1;
+        } else if (dec.action === 'mutasi') {
+          toStatus = 'Mutasi';
+          historyAction = 'pindah';
+          summaryCounts.lainnya += 1;
+        } else if (dec.action === 'keluar') {
+          toStatus = 'Keluar';
+          historyAction = 'pindah';
+          summaryCounts.lainnya += 1;
+        } else if (dec.action === 'tinggal') {
+          toStatus = 'Aktif';
+          historyAction = 'tinggal';
+          badge = `Mengulang di ${targetClass}`;
+          if (params.updateEffectiveJoinDate !== false) nextEffectiveJoin = cleanEffectiveDate;
+          summaryCounts.tinggal += 1;
+        } else if (dec.action === 'pindah') {
+          toStatus = 'Aktif';
+          historyAction = 'pindah';
+          badge = `Pindah dari ${fromClass}`;
+          if (params.updateEffectiveJoinDate !== false) nextEffectiveJoin = cleanEffectiveDate;
+          summaryCounts.pindah += 1;
+        } else {
+          toStatus = 'Aktif';
+          historyAction = 'naik';
+          badge = `Naik dari ${fromClass}`;
+          if (params.updateEffectiveJoinDate !== false) nextEffectiveJoin = cleanEffectiveDate;
+          summaryCounts.naik += 1;
+        }
+
+        const historyEntryId = `ch-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+        const historyEntry: StudentClassHistoryEntry = {
+          id: historyEntryId,
+          academicYear: params.toAcademicYear,
+          semester: params.toSemester,
+          fromClass,
+          toClass: dec.action === 'lulus' ? 'LULUS' : targetClass,
+          action: historyAction,
+          effectiveDate: cleanEffectiveDate,
+          batchId,
+          specializationLabel: dec.specializationLabel,
+          notes: dec.note,
+          createdAt: nowIso
+        };
+
+        const mergedStudent: Student = {
+          ...st,
+          class: dec.action === 'lulus' ? fromClass : targetClass,
+          status: toStatus,
+          statusDate: toStatus === 'Aktif' ? undefined : cleanEffectiveDate,
+          statusReason: toStatus === 'Aktif' ? undefined : (dec.note || (toStatus === 'Lulus' ? `Lulus T.A. ${params.fromAcademicYear}` : st.statusReason)),
+          effectiveJoinDate: nextEffectiveJoin,
+          promotionBadge: badge,
+          classHistory: [...(st.classHistory || []).slice(-19), historyEntry],
+          updatedAt: nowIso
+        };
+
+        entries.push({
+          studentId: st.id,
+          studentName: st.name,
+          nisn: st.nisn,
+          fromClass,
+          toClass: mergedStudent.class,
+          fromStatus,
+          toStatus,
+          fromEffectiveJoinDate: st.effectiveJoinDate,
+          toEffectiveJoinDate: nextEffectiveJoin,
+          fromPromotionBadge: st.promotionBadge,
+          action: dec.action,
+          historyEntryId,
+          note: dec.note
+        });
+
+        updatedStudentsMap.set(st.id, mergedStudent);
+      }
+
+      if (entries.length === 0) {
+        const msg = 'Tidak ada siswa valid yang dapat diproses pada batch promosi ini.';
+        showToast(msg, 'warning');
+        return { success: false, affectedCount: 0, message: msg };
+      }
+
+      const batchRecord: PromotionBatch = {
+        id: batchId,
+        title: params.title.trim().slice(0, 160),
+        track: params.track,
+        fromAcademicYear: params.fromAcademicYear.slice(0, 50),
+        toAcademicYear: params.toAcademicYear.slice(0, 50),
+        toSemester: params.toSemester?.slice(0, 50),
+        effectiveDate: cleanEffectiveDate,
+        status: 'committed',
+        totalAffected: entries.length,
+        summaryCounts,
+        entries,
+        executedBy: settings?.namaGuru || 'Administrator',
+        notes: params.notes?.slice(0, 500),
+        createdAt: nowIso
+      };
+
+      const nextStudents = sortStudents(students.map(s => updatedStudentsMap.get(s.id) || s));
+      const nextBatches = [batchRecord, ...promotionBatches];
+
+      setStudents(nextStudents);
+      setPromotionBatches(nextBatches);
+
+      try {
+        localStorage.setItem('qr_presensi_students', JSON.stringify(nextStudents));
+        localStorage.setItem('qr_presensi_promotion_batches', JSON.stringify(nextBatches));
+      } catch (e) {
+        console.warn('LocalStorage save warning during promotion:', e);
+      }
+
+      // PENTING: Hanya memperbarui dokumen `students` (tidak menyentuh koleksi `attendance` agar arsip historis utuh)
+      const affectedStudentDocs = Array.from(updatedStudentsMap.values());
+      await executeChunkedBatch(affectedStudentDocs, (batch, st) => {
+        batch.set(doc(db, 'students', st.id), deepSanitizeForFirestore(st), { merge: true });
+      }, 30, 'students');
+
+      await safeFirestoreWrite(
+        () => setDoc(doc(db, 'promotion_batches', batchRecord.id), deepSanitizeForFirestore(batchRecord)),
+        OperationType.CREATE,
+        `promotion_batches/${batchRecord.id}`
+      );
+
+      syncStudentsToSheets(nextStudents);
+      const msg = `Berhasil memproses "${batchRecord.title}" untuk ${entries.length} siswa tanpa mengubah riwayat presensi lama.`;
+      showToast(msg, 'success');
+      return { success: true, batch: batchRecord, affectedCount: entries.length, message: msg };
+    } catch (err: any) {
+      const msg = `Gagal memproses batch promosi: ${err?.message || 'Terjadi kesalahan'}`;
+      showToast(msg, 'error');
+      return { success: false, affectedCount: 0, message: msg };
+    }
+  }, [students, promotionBatches, settings, showToast, syncStudentsToSheets]);
+
+  const rollbackPromotionBatch = useCallback(async (batchId: string): Promise<{ success: boolean; restoredCount: number; message: string }> => {
+    const targetBatch = promotionBatches.find(b => b.id === batchId);
+    if (!targetBatch) {
+      const msg = 'Batch promosi tidak ditemukan.';
+      showToast(msg, 'error');
+      return { success: false, restoredCount: 0, message: msg };
+    }
+    if (targetBatch.status === 'rolled_back') {
+      const msg = 'Batch promosi ini sudah pernah dibatalkan.';
+      showToast(msg, 'warning');
+      return { success: false, restoredCount: 0, message: msg };
+    }
+
+    try {
+      const nowIso = new Date().toISOString();
+      const entryByStudentId = new Map<string, PromotionBatchEntry>(
+        targetBatch.entries.map(e => [e.studentId, e])
+      );
+      const restoredDocs: Student[] = [];
+
+      const nextStudents = sortStudents(
+        students.map(st => {
+          const entry = entryByStudentId.get(st.id);
+          if (!entry) return st;
+
+          const restored: Student = {
+            ...st,
+            class: entry.fromClass,
+            status: entry.fromStatus,
+            statusDate: entry.fromStatus === 'Aktif' ? undefined : st.statusDate,
+            statusReason: entry.fromStatus === 'Aktif' ? undefined : st.statusReason,
+            effectiveJoinDate: entry.fromEffectiveJoinDate,
+            promotionBadge: entry.fromPromotionBadge,
+            classHistory: (st.classHistory || []).filter(h => h.id !== entry.historyEntryId),
+            updatedAt: nowIso
+          };
+          restoredDocs.push(restored);
+          return restored;
+        })
+      );
+
+      const updatedBatch: PromotionBatch = {
+        ...targetBatch,
+        status: 'rolled_back',
+        rolledBackAt: nowIso
+      };
+      const nextBatches = promotionBatches.map(b => (b.id === batchId ? updatedBatch : b));
+
+      setStudents(nextStudents);
+      setPromotionBatches(nextBatches);
+
+      try {
+        localStorage.setItem('qr_presensi_students', JSON.stringify(nextStudents));
+        localStorage.setItem('qr_presensi_promotion_batches', JSON.stringify(nextBatches));
+      } catch (e) {}
+
+      await executeChunkedBatch(restoredDocs, (batch, st) => {
+        batch.set(doc(db, 'students', st.id), deepSanitizeForFirestore(st));
+      }, 30, 'students');
+
+      await safeFirestoreWrite(
+        () => setDoc(doc(db, 'promotion_batches', updatedBatch.id), deepSanitizeForFirestore(updatedBatch), { merge: true }),
+        OperationType.UPDATE,
+        `promotion_batches/${updatedBatch.id}`
+      );
+
+      syncStudentsToSheets(nextStudents);
+      const msg = `Batch "${targetBatch.title}" berhasil dibatalkan. ${restoredDocs.length} siswa kembali ke kelas semula.`;
+      showToast(msg, 'success');
+      return { success: true, restoredCount: restoredDocs.length, message: msg };
+    } catch (err: any) {
+      const msg = `Gagal membatalkan batch: ${err?.message || 'Terjadi kesalahan'}`;
+      showToast(msg, 'error');
+      return { success: false, restoredCount: 0, message: msg };
+    }
+  }, [students, promotionBatches, showToast, syncStudentsToSheets]);
 
   const updateStudentStatus = useCallback((
     id: string,
@@ -3017,7 +3470,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         j => cleanDateFormat(j.date) === cleanDate && (j.kelas || '').trim().toLowerCase() === normalizedCls
       );
       const classStudentCount = students.filter(
-        s => (s.class || '').trim().toLowerCase() === normalizedCls && s.status !== 'Mutasi' && s.status !== 'Keluar'
+        s => (s.class || '').trim().toLowerCase() === normalizedCls && s.status !== 'Mutasi' && s.status !== 'Keluar' && s.status !== 'Lulus'
       ).length || 30;
 
       if (existingIdx >= 0) {
@@ -3148,7 +3601,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     const targetClassSet = new Set(uniqueClasses.map(c => c.toLowerCase()));
     const targetStudents = students.filter(
-      s => s.class && targetClassSet.has(s.class.trim().toLowerCase()) && s.status !== 'Mutasi' && s.status !== 'Keluar'
+      s => s.class && targetClassSet.has(s.class.trim().toLowerCase()) && s.status !== 'Mutasi' && s.status !== 'Keluar' && s.status !== 'Lulus'
     );
 
     if (targetStudents.length === 0) {
@@ -3825,10 +4278,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, [getUnreadAnnouncementsForAdmin, markAnnouncementAsRead, announcements, showToast]);
 
   const exportBackupJson = useCallback(() => {
-    const payload = createBackupPayload(students, attendance, journals, academicYears, settings, gradeSheets, teachingSchedules, announcements);
+    const payload = createBackupPayload(students, attendance, journals, academicYears, settings, gradeSheets, teachingSchedules, announcements, classGroups, promotionBatches);
     downloadBackupJson(payload, settings.sekolah);
     showToast('Cadangan data sistem (JSON) berhasil diunduh.', 'success');
-  }, [students, attendance, journals, academicYears, settings, gradeSheets, teachingSchedules, announcements, showToast]);
+  }, [students, attendance, journals, academicYears, settings, gradeSheets, teachingSchedules, announcements, classGroups, promotionBatches, showToast]);
 
   const restoreFullBackup = useCallback(async (payload: FullBackupPayload, mode: 'overwrite' | 'merge'): Promise<{ success: boolean; message: string }> => {
     try {
@@ -3843,6 +4296,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const incomingGradeSheets: ClassGradeSheet[] = Array.isArray(payload.data.gradeSheets) ? payload.data.gradeSheets : [];
       const incomingSchedules: TeachingScheduleItem[] = Array.isArray(payload.data.teachingSchedules) ? payload.data.teachingSchedules : [];
       const incomingAnnouncements: Announcement[] = Array.isArray(payload.data.announcements) ? payload.data.announcements : [];
+      const incomingClassGroups: ClassGroup[] = Array.isArray(payload.data.classGroups) ? payload.data.classGroups : [];
+      const incomingPromotionBatches: PromotionBatch[] = Array.isArray(payload.data.promotionBatches) ? payload.data.promotionBatches : [];
       const incomingSettings: AppSettings = payload.data.settings || DEFAULT_SETTINGS;
 
       let finalStudents: Student[] = [];
@@ -3852,6 +4307,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       let finalGradeSheets: ClassGradeSheet[] = [];
       let finalSchedules: TeachingScheduleItem[] = [];
       let finalAnnouncements: Announcement[] = [];
+      let finalClassGroups: ClassGroup[] = [];
+      let finalPromotionBatches: PromotionBatch[] = [];
       let finalSettings: AppSettings = settings;
 
       if (mode === 'overwrite') {
@@ -3862,6 +4319,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         finalGradeSheets = incomingGradeSheets;
         finalSchedules = incomingSchedules.length > 0 ? incomingSchedules : INITIAL_TEACHING_SCHEDULES;
         finalAnnouncements = incomingAnnouncements.length > 0 ? incomingAnnouncements : INITIAL_ANNOUNCEMENTS;
+        finalClassGroups = incomingClassGroups;
+        finalPromotionBatches = incomingPromotionBatches;
         finalSettings = { ...DEFAULT_SETTINGS, ...incomingSettings };
       } else {
         // Mode 'merge'
@@ -3900,6 +4359,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         incomingAnnouncements.forEach(an => annMap.set(an.id, an));
         finalAnnouncements = Array.from(annMap.values()).sort((a, b) => (b.createdAt || b.date).localeCompare(a.createdAt || a.date));
 
+        const cgMap = new Map<string, ClassGroup>();
+        classGroups.forEach(cg => cgMap.set(cg.id || cg.name.toLowerCase(), cg));
+        incomingClassGroups.forEach(cg => cgMap.set(cg.id || cg.name.toLowerCase(), cg));
+        finalClassGroups = Array.from(cgMap.values()).sort((a, b) => a.name.localeCompare(b.name, 'id', { numeric: true }));
+
+        const pbMap = new Map<string, PromotionBatch>();
+        promotionBatches.forEach(pb => pbMap.set(pb.id, pb));
+        incomingPromotionBatches.forEach(pb => pbMap.set(pb.id, pb));
+        finalPromotionBatches = Array.from(pbMap.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
         finalSettings = { ...settings, ...incomingSettings };
       }
 
@@ -3911,6 +4380,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setGradeSheets(finalGradeSheets);
       setTeachingSchedules(finalSchedules);
       setAnnouncements(finalAnnouncements);
+      setClassGroups(finalClassGroups);
+      setPromotionBatches(finalPromotionBatches);
       setSettings(finalSettings);
 
       // 2. Perbarui LocalStorage
@@ -3922,6 +4393,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         localStorage.setItem('qr_presensi_grade_sheets_all', JSON.stringify(finalGradeSheets));
         localStorage.setItem('qr_presensi_teaching_schedules', JSON.stringify(finalSchedules));
         localStorage.setItem('qr_presensi_announcements', JSON.stringify(finalAnnouncements));
+        localStorage.setItem('qr_presensi_class_groups', JSON.stringify(finalClassGroups));
+        localStorage.setItem('qr_presensi_promotion_batches', JSON.stringify(finalPromotionBatches));
         localStorage.setItem('qr_presensi_settings', JSON.stringify(finalSettings));
       } catch (e) {
         console.warn('LocalStorage save warning during restore:', e);
@@ -3930,7 +4403,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       // 3. Safe chunked batch commit ke Firestore
       try {
         await executeChunkedBatch(finalStudents, (batch, st) => {
-          batch.set(doc(db, 'students', st.id), sanitizeForFirestore(st));
+          batch.set(doc(db, 'students', st.id), deepSanitizeForFirestore(st));
         });
 
         await executeChunkedBatch(finalAttendance.slice(0, 500), (batch, att) => {
@@ -3958,6 +4431,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           batch.set(doc(db, 'announcements', ann.id), sanitizeForFirestore(ann));
         });
 
+        await executeChunkedBatch(finalClassGroups, (batch, cg) => {
+          batch.set(doc(db, 'class_groups', cg.id), deepSanitizeForFirestore(cg));
+        });
+
+        await executeChunkedBatch(finalPromotionBatches, (batch, pb) => {
+          batch.set(doc(db, 'promotion_batches', pb.id), deepSanitizeForFirestore(pb));
+        });
+
         await safeFirestoreWrite(() => setDoc(doc(db, 'settings', 'app_settings'), sanitizeForFirestore(finalSettings)), OperationType.WRITE, 'settings/app_settings');
       } catch (fbErr) {
         console.warn('Firestore restore batch warning (offline or permissions):', fbErr);
@@ -3967,8 +4448,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       syncSettingsToSheets(finalSettings);
 
       const msg = mode === 'overwrite'
-        ? `Pemulihan selesai! ${finalStudents.length} siswa, ${finalAttendance.length} log presensi, ${finalJournals.length} jurnal, ${finalGradeSheets.length} rekap nilai, ${finalAnnouncements.length} pengumuman berhasil dipulihkan.`
-        : `Penggabungan selesai! Total kini ${finalStudents.length} siswa, ${finalAttendance.length} log presensi, ${finalJournals.length} jurnal, ${finalGradeSheets.length} rekap nilai, ${finalAnnouncements.length} pengumuman aktif.`;
+        ? `Pemulihan selesai! ${finalStudents.length} siswa, ${finalAttendance.length} log presensi, ${finalJournals.length} jurnal, ${finalGradeSheets.length} rekap nilai, ${finalAnnouncements.length} pengumuman, ${finalClassGroups.length} rombel berhasil dipulihkan.`
+        : `Penggabungan selesai! Total kini ${finalStudents.length} siswa, ${finalAttendance.length} log presensi, ${finalJournals.length} jurnal, ${finalGradeSheets.length} rekap nilai, ${finalAnnouncements.length} pengumuman, ${finalClassGroups.length} rombel aktif.`;
 
       showToast(msg, 'success');
       return { success: true, message: msg };
@@ -3977,7 +4458,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       showToast(errMsg, 'error');
       return { success: false, message: errMsg };
     }
-  }, [students, attendance, journals, academicYears, gradeSheets, teachingSchedules, announcements, settings, showToast, syncStudentsToSheets, syncSettingsToSheets]);
+  }, [students, attendance, journals, academicYears, gradeSheets, teachingSchedules, announcements, classGroups, promotionBatches, settings, showToast, syncStudentsToSheets, syncSettingsToSheets]);
 
   const resetToSampleData = useCallback(() => {
     setStudents(sortStudents(INITIAL_STUDENTS));
@@ -4028,6 +4509,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       updateStudentStatus,
       deleteStudent,
       deleteStudentsBulk,
+      classGroups,
+      addClassGroup,
+      addClassGroupsBulk,
+      updateClassGroup,
+      deleteClassGroup,
+      promotionBatches,
+      applyPromotionBatch,
+      rollbackPromotionBatch,
       deleteAttendance,
       clearAttendanceForClassAndDate,
       updateAttendanceStatus,

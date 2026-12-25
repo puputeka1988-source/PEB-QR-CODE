@@ -11,7 +11,9 @@
         "gender": { "type": "string", "maxLength": 10 },
         "parentPhone": { "type": "string", "maxLength": 30 },
         "photoUrl": { "type": "string" },
-        "effectiveJoinDate": { "type": "string", "maxLength": 10 }
+        "effectiveJoinDate": { "type": "string", "maxLength": 10 },
+        "classHistory": { "type": "array" },
+        "promotionBadge": { "type": "string", "maxLength": 120 }
       },
       "required": ["name", "nisn", "class"]
     },
@@ -183,6 +185,48 @@
         "readBy": { "type": "object" }
       },
       "required": ["title", "content", "category", "targetType", "authorName", "date", "createdAt"]
+    },
+    "class_groups": {
+      "title": "Class Groups (Master Rombel)",
+      "description": "Master directory of school class groups (rombel), optional specialization labels, and quotas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "gradeLevel": { "type": "string", "enum": ["10", "11", "12", "Lainnya"] },
+        "specializationLabel": { "type": "string", "maxLength": 120 },
+        "quota": { "type": "number" },
+        "homeroomTeacher": { "type": "string", "maxLength": 150 },
+        "academicYear": { "type": "string", "maxLength": 50 },
+        "isArchived": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["name", "createdAt"]
+    },
+    "promotion_batches": {
+      "title": "Promotion Batches",
+      "description": "Audit log and rollback snapshots for student class promotion and graduation batches",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "track": { "type": "string", "enum": ["pemetaan", "otomatis", "kelulusan", "pindah-satuan"] },
+        "fromAcademicYear": { "type": "string", "maxLength": 50 },
+        "toAcademicYear": { "type": "string", "maxLength": 50 },
+        "toSemester": { "type": "string", "maxLength": 50 },
+        "effectiveDate": { "type": "string", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["committed", "rolled_back"] },
+        "totalAffected": { "type": "number" },
+        "summaryCounts": { "type": "object" },
+        "entries": { "type": "array" },
+        "executedBy": { "type": "string", "maxLength": 150 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "rolledBackAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["title", "track", "fromAcademicYear", "toAcademicYear", "effectiveDate", "status", "totalAffected", "createdAt"]
     }
   },
   "firestore": {
@@ -225,6 +269,14 @@
     "/announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/announcements" },
       "description": "School announcements and broadcasts"
+    },
+    "/class_groups/{groupId}": {
+      "schema": { "$ref": "#/entities/class_groups" },
+      "description": "Master class groups (rombel) and specialization metadata"
+    },
+    "/promotion_batches/{batchId}": {
+      "schema": { "$ref": "#/entities/promotion_batches" },
+      "description": "Audit log and rollback snapshots for class promotion batches"
     }
   }
 }

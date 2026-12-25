@@ -12,6 +12,7 @@ import { motion, AnimatePresence } from 'motion/react';
 
 import { DashboardView } from './views/DashboardView';
 import { SiswaView } from './views/SiswaView';
+import { RombelPromosiView } from './views/RombelPromosiView';
 import { KartuQrView } from './views/KartuQrView';
 import { RiwayatView } from './views/RiwayatView';
 import { JadwalMengajarView } from './views/JadwalMengajarView';
@@ -140,6 +141,7 @@ const MainContent: React.FC = () => {
             >
               {activeTab === 'Dashboard' && <DashboardView />}
               {activeTab === 'Siswa' && <SiswaView />}
+              {activeTab === 'Rombel & Promosi' && <RombelPromosiView />}
               {activeTab === 'Kartu QR' && <KartuQrView />}
               {activeTab === 'Riwayat' && <RiwayatView />}
               {activeTab === 'Jadwal Mengajar' && <JadwalMengajarView />}

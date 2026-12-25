@@ -110,6 +110,35 @@ service cloud.firestore {
              data.category is string && data.category.size() <= 50;
     }
 
+    function isValidClassGroup(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 50 &&
+             data.createdAt is string && data.createdAt.size() <= 40 &&
+             (!('gradeLevel' in data) || data.gradeLevel in ['10', '11', '12', 'Lainnya']) &&
+             (!('specializationLabel' in data) || (data.specializationLabel is string && data.specializationLabel.size() <= 120)) &&
+             (!('quota' in data) || (data.quota is number && data.quota >= 1 && data.quota <= 200)) &&
+             (!('homeroomTeacher' in data) || (data.homeroomTeacher is string && data.homeroomTeacher.size() <= 150)) &&
+             (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 50)) &&
+             (!('isArchived' in data) || data.isArchived is bool) &&
+             (!('sortOrder' in data) || data.sortOrder is number) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+    }
+
+    function isValidPromotionBatch(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.track in ['pemetaan', 'otomatis', 'kelulusan', 'pindah-satuan'] &&
+             data.fromAcademicYear is string && data.fromAcademicYear.size() <= 50 &&
+             data.toAcademicYear is string && data.toAcademicYear.size() <= 50 &&
+             data.effectiveDate is string && data.effectiveDate.size() == 10 &&
+             data.status in ['committed', 'rolled_back'] &&
+             data.totalAffected is number && data.totalAffected >= 0 && data.totalAffected <= 5000 &&
+             data.createdAt is string && data.createdAt.size() <= 40 &&
+             (!('toSemester' in data) || (data.toSemester is string && data.toSemester.size() <= 50)) &&
+             (!('executedBy' in data) || (data.executedBy is string && data.executedBy.size() <= 150)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+             (!('rolledBackAt' in data) || (data.rolledBackAt is string && data.rolledBackAt.size() <= 40)) &&
+             (!('entries' in data) || (data.entries is list && data.entries.size() <= 2000));
+    }
+
     // 0. Authenticated Admin Cloud Profiles & Multi-Device Biometric Subcollection (Zero-Trust Owner-Only)
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -199,6 +228,20 @@ service cloud.firestore {
       allow read: if true;
       allow create, update: if isValidId(announcementId) && isValidAnnouncement(request.resource.data);
       allow delete: if isValidId(announcementId);
+    }
+
+    // 9. Class Groups (Master Rombel)
+    match /class_groups/{groupId} {
+      allow read: if true;
+      allow create, update: if isValidId(groupId) && isValidClassGroup(request.resource.data);
+      allow delete: if isValidId(groupId);
+    }
+
+    // 10. Promotion Batches (Riwayat Kenaikan Kelas & Rollback)
+    match /promotion_batches/{batchId} {
+      allow read: if true;
+      allow create, update: if isValidId(batchId) && isValidPromotionBatch(request.resource.data);
+      allow delete: if isValidId(batchId);
     }
   }
 }

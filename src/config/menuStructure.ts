@@ -87,6 +87,43 @@ export const MENU_STRUCTURE: MenuItemConfig[] = [
     ]
   },
   {
+    id: 'Rombel & Promosi',
+    label: 'Rombel & Promosi',
+    description: 'Manajemen rombel fleksibel, kenaikan kelas lintas peminatan & alumni',
+    iconName: 'Layers',
+    defaultSubTab: 'master-rombel',
+    subMenus: [
+      {
+        id: 'master-rombel',
+        label: 'Master Rombel & Peminatan',
+        shortLabel: 'Master Rombel',
+        description: 'Kelola daftar rombel (manual & preset rekomendasi), kuota siswa & label paket peminatan',
+        iconName: 'Layers'
+      },
+      {
+        id: 'kenaikan-kelas',
+        label: 'Kenaikan & Pemetaan Kelas',
+        shortLabel: 'Kenaikan Kelas',
+        description: 'Dua jalur promosi aman: pemetaan lintas kelas (X → XI), naik otomatis (XI → XII) & kelulusan XII',
+        iconName: 'GitBranch'
+      },
+      {
+        id: 'riwayat-promosi',
+        label: 'Riwayat Promosi & Mutasi',
+        shortLabel: 'Riwayat Promosi',
+        description: 'Audit batch kenaikan kelas, riwayat perpindahan rombel siswa & pembatalan (rollback) aman',
+        iconName: 'History'
+      },
+      {
+        id: 'laporan-rombel',
+        label: 'Laporan & SK Rombel',
+        shortLabel: 'Laporan Rombel',
+        description: 'Sebaran jumlah siswa per rombel, komposisi L/P & pratinjau berita acara pembagian kelas',
+        iconName: 'FileBarChart2'
+      }
+    ]
+  },
+  {
     id: 'Kartu QR',
     label: 'Kartu QR Siswa',
     description: 'Generator ID Card siswa berstandar cetak massal & PVC',

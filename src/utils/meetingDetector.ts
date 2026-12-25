@@ -334,7 +334,7 @@ export function detectEmptyTpMeetings(
     if (hasAnyClassAttendanceOnDate(attendance, students, cleanD, cls)) return;
 
     const activeStudentCount = students.filter(
-      s => (s.class || '').trim().toLowerCase() === cls.toLowerCase() && s.status !== 'Mutasi' && s.status !== 'Keluar'
+      s => (s.class || '').trim().toLowerCase() === cls.toLowerCase() && s.status !== 'Mutasi' && s.status !== 'Keluar' && s.status !== 'Lulus'
     ).length;
 
     const idn = formatIndonesianDayAndDate(cleanD);

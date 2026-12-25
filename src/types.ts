@@ -33,7 +33,93 @@ export type ThemeFontSize = 'compact' | 'normal' | 'comfortable' | 'spacious';
 export type ThemeContrastMode = 'normal' | 'high';
 export type ThemeFontWeight = 'normal' | 'medium' | 'bold';
 
-export type StudentStatus = 'Aktif' | 'Mutasi' | 'Keluar';
+export type StudentStatus = 'Aktif' | 'Mutasi' | 'Keluar' | 'Lulus';
+
+export type PromotionTrackType = 'pemetaan' | 'otomatis' | 'kelulusan' | 'pindah-satuan';
+export type PromotionDecisionAction = 'naik' | 'tinggal' | 'lulus' | 'mutasi' | 'keluar' | 'pindah';
+
+export interface StudentClassHistoryEntry {
+  id: string;
+  academicYear: string; // e.g. "2025/2026"
+  semester?: string; // e.g. "1 (Ganjil)"
+  fromClass: string; // e.g. "X-1"
+  toClass: string; // e.g. "XI A" or "LULUS"
+  action: 'naik' | 'tinggal' | 'lulus' | 'pindah' | 'koreksi';
+  effectiveDate: string; // YYYY-MM-DD
+  batchId?: string;
+  specializationLabel?: string;
+  notes?: string;
+  createdAt: string; // ISO string
+}
+
+export interface ClassGroup {
+  id: string;
+  name: string; // Bebas/manual e.g. "XI A", "11 A", "XI-A Saintek"
+  gradeLevel?: '10' | '11' | '12' | 'Lainnya';
+  specializationLabel?: string; // Label peminatan / paket mapel pilihan (opsional)
+  quota?: number; // Kuota maksimal siswa (default 36)
+  homeroomTeacher?: string; // Nama wali kelas (opsional)
+  academicYear?: string; // Tahun ajaran target/berjalan
+  isArchived?: boolean;
+  sortOrder?: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface PromotionBatchEntry {
+  studentId: string;
+  studentName: string;
+  nisn: string;
+  fromClass: string;
+  toClass: string;
+  fromStatus: StudentStatus;
+  toStatus: StudentStatus;
+  fromEffectiveJoinDate?: string;
+  toEffectiveJoinDate?: string;
+  fromPromotionBadge?: string;
+  action: PromotionDecisionAction;
+  historyEntryId: string;
+  note?: string;
+}
+
+export interface PromotionBatch {
+  id: string;
+  title: string;
+  track: PromotionTrackType;
+  fromAcademicYear: string;
+  toAcademicYear: string;
+  toSemester?: string;
+  effectiveDate: string; // YYYY-MM-DD
+  status: 'committed' | 'rolled_back';
+  totalAffected: number;
+  summaryCounts: {
+    naik: number;
+    tinggal: number;
+    lulus: number;
+    pindah: number;
+    lainnya: number;
+  };
+  entries: PromotionBatchEntry[];
+  executedBy?: string;
+  notes?: string;
+  createdAt: string;
+  rolledBackAt?: string;
+}
+
+export interface PromotionDraft {
+  id: string;
+  track: PromotionTrackType;
+  fromAcademicYear: string;
+  toAcademicYear: string;
+  toSemester?: string;
+  effectiveDate: string;
+  assignments: Record<string, {
+    action: PromotionDecisionAction;
+    toClass: string;
+    note?: string;
+  }>;
+  updatedAt: string;
+}
 
 export interface Student {
   id: string;
@@ -51,10 +137,12 @@ export interface Student {
   guardianName?: string; // Nama Orang Tua / Wali
   studentPin?: string; // PIN Keamanan / Password Akun Siswa di HP
   email?: string;
-  status?: StudentStatus; // 'Aktif' | 'Mutasi' | 'Keluar' (Default: 'Aktif')
-  statusDate?: string; // Tanggal Mutasi / Keluar (YYYY-MM-DD)
-  statusReason?: string; // Alasan Mutasi / Sekolah Tujuan / Keterangan
-  effectiveJoinDate?: string; // Tanggal Efektif Masuk (YYYY-MM-DD) — kosong = sejak awal semester; terisi = siswa pindahan
+  status?: StudentStatus; // 'Aktif' | 'Mutasi' | 'Keluar' | 'Lulus' (Default: 'Aktif')
+  statusDate?: string; // Tanggal Mutasi / Keluar / Lulus (YYYY-MM-DD)
+  statusReason?: string; // Alasan Mutasi / Sekolah Tujuan / Keterangan Lulus
+  effectiveJoinDate?: string; // Tanggal Efektif Masuk (YYYY-MM-DD) — kosong = sejak awal semester; terisi = siswa pindahan / mulai kelas baru
+  classHistory?: StudentClassHistoryEntry[]; // Rekam jejak kelas per tahun ajaran
+  promotionBadge?: string; // Keterangan singkat asal kelas mis. "Naik dari X-1"
   updatedAt?: string;
 }
 
@@ -364,10 +452,11 @@ export interface IDCardPrintConfig {
   schoolContactInfo?: string;
 }
 
-export type TabType = 'Dashboard' | 'Siswa' | 'Kartu QR' | 'Riwayat' | 'Pengumuman' | 'Jadwal Mengajar' | 'Jurnal Mengajar' | 'Penilaian Harian' | 'Pusat Cetak' | 'Pengaturan';
+export type TabType = 'Dashboard' | 'Siswa' | 'Rombel & Promosi' | 'Kartu QR' | 'Riwayat' | 'Pengumuman' | 'Jadwal Mengajar' | 'Jurnal Mengajar' | 'Penilaian Harian' | 'Pusat Cetak' | 'Pengaturan';
 
 export type DashboardSubTab = 'ringkasan' | 'manual' | 'kiosk-scanner';
 export type SiswaSubTab = 'daftar' | 'tambah' | 'impor-ekspor';
+export type RombelPromosiSubTab = 'master-rombel' | 'kenaikan-kelas' | 'riwayat-promosi' | 'laporan-rombel';
 export type KartuQrSubTab = 'cetak-massal' | 'desain-kustom' | 'pratinjau-individu';
 export type RiwayatSubTab = 'log-presensi' | 'rekap-statistik' | 'kelola-koreksi';
 export type PengumumanSubTab = 'daftar-pengumuman' | 'buat-broadcast' | 'riwayat-penerima';
@@ -380,6 +469,7 @@ export type PengaturanSubTab = 'profil-sekolah' | 'jam-absensi' | 'tahun-ajaran'
 export type SubTabType = 
   | DashboardSubTab
   | SiswaSubTab
+  | RombelPromosiSubTab
   | KartuQrSubTab
   | RiwayatSubTab
   | PengumumanSubTab

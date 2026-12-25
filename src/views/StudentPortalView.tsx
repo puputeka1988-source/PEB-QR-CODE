@@ -11,7 +11,7 @@ import { StudentAssessmentTab } from '../components/student/StudentAssessmentTab
 import { AnnouncementPopupModal } from '../components/modals/AnnouncementPopupModal';
 import { 
   QrCode as QrIcon, FileText, Calendar, 
-  User, Smartphone, Sparkles, LogOut, Megaphone, Award
+  User, Smartphone, Sparkles, LogOut, Megaphone, Award, X
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { getGradeSheetDocId } from '../context/AppContext';
@@ -38,6 +38,30 @@ export const StudentPortalView: React.FC = () => {
   // Popup logic saat login pertama kali jika ada pengumuman belum dibaca
   const [isPopupOpen, setIsPopupOpen] = useState(false);
   const [unreadForPopup, setUnreadForPopup] = useState<any[]>([]);
+  const [dismissedPromoKey, setDismissedPromoKey] = useState<string>('');
+
+  const promoNoticeKey = loggedInStudent?.promotionBadge
+    ? `qr_presensi_promo_seen_${loggedInStudent.id}_${loggedInStudent.class}_${loggedInStudent.promotionBadge}`
+    : '';
+
+  const showPromoNotice = React.useMemo(() => {
+    if (!promoNoticeKey || dismissedPromoKey === promoNoticeKey) return false;
+    try {
+      return localStorage.getItem(promoNoticeKey) !== '1';
+    } catch {
+      return true;
+    }
+  }, [promoNoticeKey, dismissedPromoKey]);
+
+  const handleDismissPromoNotice = () => {
+    if (!promoNoticeKey) return;
+    try {
+      localStorage.setItem(promoNoticeKey, '1');
+    } catch {
+      // abaikan quota
+    }
+    setDismissedPromoKey(promoNoticeKey);
+  };
 
   useEffect(() => {
     if (loggedInStudent) {
@@ -196,6 +220,33 @@ export const StudentPortalView: React.FC = () => {
             })}
           </div>
         </div>
+
+        {/* Notifikasi Penempatan / Kenaikan Kelas Baru */}
+        {showPromoNotice && loggedInStudent.promotionBadge && (
+          <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-500/40 rounded-2xl p-4 flex items-start justify-between gap-3 shadow-sm">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <div className="space-y-0.5">
+                <p className="text-xs sm:text-sm font-black text-emerald-900 dark:text-emerald-200">
+                  Pembaruan Kelas: Anda kini terdaftar di kelas <span className="underline">{loggedInStudent.class}</span>
+                </p>
+                <p className="text-[11px] sm:text-xs text-emerald-800/80 dark:text-emerald-300/80">
+                  {loggedInStudent.promotionBadge}. Silakan cek kembali Kartu QR dan menu Jadwal &amp; Agenda terbaru Anda.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissPromoNotice}
+              aria-label="Tutup pemberitahuan"
+              className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-200/60 dark:text-emerald-300 dark:hover:bg-emerald-800/50 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Tab Content with Motion transitions */}
         <AnimatePresence mode="wait">

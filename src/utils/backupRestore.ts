@@ -1,4 +1,4 @@
-import { Student, AttendanceRecord, TeachingJournal, AcademicYear, AppSettings, ClassGradeSheet, TeachingScheduleItem, Announcement } from '../types';
+import { Student, AttendanceRecord, TeachingJournal, AcademicYear, AppSettings, ClassGradeSheet, TeachingScheduleItem, Announcement, ClassGroup, PromotionBatch } from '../types';
 
 export interface FullBackupPayload {
   version: string;
@@ -18,6 +18,8 @@ export interface FullBackupPayload {
     totalGradeSheets?: number;
     totalTeachingSchedules?: number;
     totalAnnouncements?: number;
+    totalClassGroups?: number;
+    totalPromotionBatches?: number;
   };
   data: {
     students: Student[];
@@ -28,6 +30,8 @@ export interface FullBackupPayload {
     gradeSheets?: ClassGradeSheet[];
     teachingSchedules?: TeachingScheduleItem[];
     announcements?: Announcement[];
+    classGroups?: ClassGroup[];
+    promotionBatches?: PromotionBatch[];
   };
 }
 
@@ -48,11 +52,13 @@ export function createBackupPayload(
   settings: AppSettings,
   gradeSheets: ClassGradeSheet[] = [],
   teachingSchedules: TeachingScheduleItem[] = [],
-  announcements: Announcement[] = []
+  announcements: Announcement[] = [],
+  classGroups: ClassGroup[] = [],
+  promotionBatches: PromotionBatch[] = []
 ): FullBackupPayload {
   const now = new Date();
   return {
-    version: '2.0.0',
+    version: '2.1.0',
     appName: 'Sistem Presensi QR & Jurnal Mengajar',
     exportedAt: now.toISOString(),
     exportedTimestamp: now.getTime(),
@@ -68,7 +74,9 @@ export function createBackupPayload(
       totalAcademicYears: academicYears.length,
       totalGradeSheets: gradeSheets.length,
       totalTeachingSchedules: teachingSchedules.length,
-      totalAnnouncements: announcements.length
+      totalAnnouncements: announcements.length,
+      totalClassGroups: classGroups.length,
+      totalPromotionBatches: promotionBatches.length
     },
     data: {
       students,
@@ -78,7 +86,9 @@ export function createBackupPayload(
       settings,
       gradeSheets,
       teachingSchedules,
-      announcements
+      announcements,
+      classGroups,
+      promotionBatches
     }
   };
 }
@@ -119,7 +129,7 @@ export function validateBackupJson(jsonString: string): BackupValidationResult {
 
     // Support both standardized 2.0 payload format and legacy flat formats
     if (parsed.data && typeof parsed.data === 'object') {
-      const { students, attendance, journals, academicYears, settings, gradeSheets, teachingSchedules } = parsed.data;
+      const { students, attendance, journals, academicYears, settings, gradeSheets, teachingSchedules, announcements, classGroups, promotionBatches } = parsed.data;
       if (!Array.isArray(students) && !Array.isArray(attendance)) {
         return { isValid: false, error: 'File cadangan tidak memuat data siswa atau presensi yang valid.' };
       }
@@ -136,7 +146,10 @@ export function validateBackupJson(jsonString: string): BackupValidationResult {
           totalJournals: Array.isArray(journals) ? journals.length : 0,
           totalAcademicYears: Array.isArray(academicYears) ? academicYears.length : 0,
           totalGradeSheets: Array.isArray(gradeSheets) ? gradeSheets.length : 0,
-          totalTeachingSchedules: Array.isArray(teachingSchedules) ? teachingSchedules.length : 0
+          totalTeachingSchedules: Array.isArray(teachingSchedules) ? teachingSchedules.length : 0,
+          totalAnnouncements: Array.isArray(announcements) ? announcements.length : 0,
+          totalClassGroups: Array.isArray(classGroups) ? classGroups.length : 0,
+          totalPromotionBatches: Array.isArray(promotionBatches) ? promotionBatches.length : 0
         },
         data: {
           students: Array.isArray(students) ? students : [],
@@ -145,7 +158,10 @@ export function validateBackupJson(jsonString: string): BackupValidationResult {
           academicYears: Array.isArray(academicYears) ? academicYears : [],
           settings: settings || {},
           gradeSheets: Array.isArray(gradeSheets) ? gradeSheets : [],
-          teachingSchedules: Array.isArray(teachingSchedules) ? teachingSchedules : []
+          teachingSchedules: Array.isArray(teachingSchedules) ? teachingSchedules : [],
+          announcements: Array.isArray(announcements) ? announcements : [],
+          classGroups: Array.isArray(classGroups) ? classGroups : [],
+          promotionBatches: Array.isArray(promotionBatches) ? promotionBatches : []
         }
       };
 

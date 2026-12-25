@@ -9,7 +9,8 @@ import {
   GraduationCap, Award, ChevronDown, ChevronRight, BarChart3, UserCheck, 
   Monitor, UserPlus, FileSpreadsheet, Printer, Palette, Eye, Clock, 
   Sliders, FileText, Percent, CalendarDays, ShieldCheck, HardDrive, Sparkles,
-  PanelLeftClose, PanelLeftOpen, Megaphone, Send, Bell, Smartphone
+  PanelLeftClose, PanelLeftOpen, Megaphone, Send, Bell, Smartphone,
+  Layers, GitBranch, FileBarChart2
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -48,7 +49,10 @@ const ICON_MAP: Record<string, React.ElementType> = {
   ShieldCheck,
   HardDrive,
   Sparkles,
-  Smartphone
+  Smartphone,
+  Layers,
+  GitBranch,
+  FileBarChart2
 };
 
 export const Sidebar: React.FC<SidebarProps> = ({ 
@@ -67,6 +71,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     journals, 
     teachingSchedules,
     announcements,
+    classGroups,
     filterDate, 
     settings 
   } = useApp();
@@ -81,6 +86,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [expandedMenus, setExpandedMenus] = useState<Record<string, boolean>>({
     Dashboard: false,
     Siswa: false,
+    'Rombel & Promosi': false,
     'Kartu QR': false,
     Riwayat: false,
     Pengumuman: false,
@@ -112,6 +118,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const getBadgeForMenu = (id: TabType) => {
     if (id === 'Siswa') return students.length;
+    if (id === 'Rombel & Promosi') return (classGroups || []).filter(g => !g.isArchived).length > 0 ? (classGroups || []).filter(g => !g.isArchived).length : undefined;
     if (id === 'Riwayat') return todayLogsCount;
     if (id === 'Pengumuman') return activeAnnouncementsCount > 0 ? activeAnnouncementsCount : undefined;
     if (id === 'Jadwal Mengajar') return todaySchedulesCount > 0 ? `${todaySchedulesCount} kls` : undefined;

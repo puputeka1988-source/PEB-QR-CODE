@@ -34,7 +34,7 @@ export const SiswaView: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [selectedClass, setSelectedClass] = useState<string>('SEMUA');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'Aktif' | 'Mutasi' | 'Keluar'>('Aktif');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'Aktif' | 'Mutasi' | 'Keluar' | 'Lulus'>('Aktif');
 
   // Cetak Presensi Kelas Modal State
   const [isCetakPresensiModalOpen, setIsCetakPresensiModalOpen] = useState(false);
@@ -114,6 +114,7 @@ export const SiswaView: React.FC = () => {
   const activeCount = useMemo(() => students.filter(s => s.status === 'Aktif' || !s.status).length, [students]);
   const mutasiCount = useMemo(() => students.filter(s => s.status === 'Mutasi').length, [students]);
   const keluarCount = useMemo(() => students.filter(s => s.status === 'Keluar').length, [students]);
+  const lulusCount = useMemo(() => students.filter(s => s.status === 'Lulus').length, [students]);
 
   // Peta jumlah pertemuan kosong per siswa aktif (untuk tombol pintas Presensi Susulan)
   const missingMeetingsCountByStudentId = useMemo(() => {
@@ -148,7 +149,7 @@ export const SiswaView: React.FC = () => {
 
     const result = new Map<string, number>();
     students.forEach(s => {
-      if (s.status === 'Mutasi' || s.status === 'Keluar') {
+      if (s.status === 'Mutasi' || s.status === 'Keluar' || s.status === 'Lulus') {
         result.set(s.id, 0);
         return;
       }
@@ -190,6 +191,8 @@ export const SiswaView: React.FC = () => {
           matchStatus = s.status === 'Mutasi';
         } else if (statusFilter === 'Keluar') {
           matchStatus = s.status === 'Keluar';
+        } else if (statusFilter === 'Lulus') {
+          matchStatus = s.status === 'Lulus';
         }
 
         return matchSearch && matchClass && matchStatus;
@@ -443,6 +446,7 @@ export const SiswaView: React.FC = () => {
         const sVal = row[statusIdx].trim().toLowerCase();
         if (sVal.includes('mutasi') || sVal.includes('pindah')) status = 'Mutasi';
         else if (sVal.includes('keluar') || sVal.includes('do') || sVal.includes('drop')) status = 'Keluar';
+        else if (sVal.includes('lulus') || sVal.includes('alumni')) status = 'Lulus';
       }
 
       const rawJoinDate = joinDateIdx !== -1 ? (row[joinDateIdx] || '').trim() : '';
@@ -639,8 +643,8 @@ export const SiswaView: React.FC = () => {
               <p className="text-2xl font-black text-white mt-1">{activeCount}</p>
               <div className="text-[10px] text-slate-500 mt-1 truncate">
                 Total Siswa: {students.length}
-                {(mutasiCount > 0 || keluarCount > 0) && (
-                  <span> ({mutasiCount} Mutasi, {keluarCount} Keluar)</span>
+                {(mutasiCount > 0 || keluarCount > 0 || lulusCount > 0) && (
+                  <span> ({mutasiCount} Mutasi, {keluarCount} Keluar{lulusCount > 0 ? `, ${lulusCount} Lulus` : ''})</span>
                 )}
               </div>
             </div>
@@ -733,6 +737,20 @@ export const SiswaView: React.FC = () => {
                   <UserX className="w-3 h-3" />
                   <span>Keluar ({keluarCount})</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('Lulus')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap border shrink-0 flex items-center gap-1.5 ${
+                    statusFilter === 'Lulus'
+                      ? 'bg-indigo-500 text-white border-indigo-400 shadow-sm'
+                      : 'bg-slate-950 text-indigo-400 border-slate-800 hover:border-indigo-500/40'
+                  }`}
+                  title="Tampilkan siswa yang telah lulus / alumni"
+                >
+                  <GraduationCap className="w-3 h-3" />
+                  <span>Lulus ({lulusCount})</span>
+                </button>
               </div>
             </div>
 
@@ -773,12 +791,12 @@ export const SiswaView: React.FC = () => {
           </div>
 
           {/* Smart Notice Banner when Inactive students are hidden */}
-          {statusFilter === 'Aktif' && (mutasiCount > 0 || keluarCount > 0) && (
+          {statusFilter === 'Aktif' && (mutasiCount > 0 || keluarCount > 0 || lulusCount > 0) && (
             <div className="bg-slate-900/90 border border-slate-800 px-4 py-2.5 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 text-slate-400">
                 <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
                 <span>
-                  Menampilkan <strong>{activeCount} siswa aktif</strong>. Terdapat <span className="text-amber-400 font-semibold">{mutasiCount} siswa mutasi</span> dan <span className="text-rose-400 font-semibold">{keluarCount} siswa keluar</span> yang disembunyikan agar presensi & rekapitulasi tetap rapi.
+                  Menampilkan <strong>{activeCount} siswa aktif</strong>. Terdapat <span className="text-amber-400 font-semibold">{mutasiCount} siswa mutasi</span>, <span className="text-rose-400 font-semibold">{keluarCount} siswa keluar</span>{lulusCount > 0 ? <>, dan <span className="text-indigo-400 font-semibold">{lulusCount} alumni/lulus</span></> : null} yang disembunyikan agar presensi & rekapitulasi tetap rapi.
                 </span>
               </div>
               <button
@@ -937,9 +955,16 @@ export const SiswaView: React.FC = () => {
                           </td>
                           <td className="py-3.5 px-4 font-mono text-emerald-400 font-bold">{student.nisn}</td>
                           <td className="py-3.5 px-4">
-                            <span className="bg-slate-950 border border-slate-800 text-slate-300 px-2.5 py-1 rounded-lg font-semibold">
-                              {student.class}
-                            </span>
+                            <div className="space-y-0.5">
+                              <span className="bg-slate-950 border border-slate-800 text-slate-300 px-2.5 py-1 rounded-lg font-semibold inline-block">
+                                {student.class}
+                              </span>
+                              {student.promotionBadge && (
+                                <div className="text-[10px] text-emerald-400/90 font-semibold truncate max-w-[140px]">
+                                  {student.promotionBadge}
+                                </div>
+                              )}
+                            </div>
                           </td>
                           <td className="py-3.5 px-4">
                             <span className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
@@ -960,12 +985,14 @@ export const SiswaView: React.FC = () => {
                                   ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25 hover:bg-emerald-500/20'
                                   : sStatus === 'Mutasi'
                                   ? 'bg-amber-500/10 text-amber-400 border-amber-500/25 hover:bg-amber-500/20'
+                                  : sStatus === 'Lulus'
+                                  ? 'bg-indigo-500/10 text-indigo-400 border-indigo-500/25 hover:bg-indigo-500/20'
                                   : 'bg-rose-500/10 text-rose-400 border-rose-500/25 hover:bg-rose-500/20'
                               }`}
                               title={`Klik untuk mengelola status siswa (${sStatus})${student.statusReason ? ` - ${student.statusReason}` : ''}`}
                             >
                               <span className={`w-1.5 h-1.5 rounded-full ${
-                                sStatus === 'Aktif' ? 'bg-emerald-400' : sStatus === 'Mutasi' ? 'bg-amber-400' : 'bg-rose-400'
+                                sStatus === 'Aktif' ? 'bg-emerald-400' : sStatus === 'Mutasi' ? 'bg-amber-400' : sStatus === 'Lulus' ? 'bg-indigo-400' : 'bg-rose-400'
                               }`} />
                               <span>{sStatus}</span>
                               <ArrowRightLeft className="w-3 h-3 opacity-60 group-hover:opacity-100 transition-opacity ml-0.5" />
@@ -1199,7 +1226,7 @@ export const SiswaView: React.FC = () => {
                 <label className="block text-xs font-semibold text-slate-300 mb-2">
                   Status Keberadaan Siswa
                 </label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <button
                     type="button"
                     onClick={() => setFormStatus('Aktif')}
@@ -1253,6 +1280,25 @@ export const SiswaView: React.FC = () => {
                     </div>
                     <p className="text-[10px] text-slate-400 mt-1">Mengundurkan Diri / DO</p>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormStatus('Lulus');
+                      if (!formStatusDate) setFormStatusDate(new Date().toISOString().split('T')[0]);
+                    }}
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      formStatus === 'Lulus'
+                        ? 'bg-indigo-500/10 border-indigo-500/50 text-indigo-400 ring-1 ring-indigo-500/30'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <GraduationCap className="w-4 h-4 text-indigo-400" />
+                      <span className="text-xs font-bold">Lulus</span>
+                    </div>
+                    <p className="text-[10px] text-slate-400 mt-1">Tamat / Alumni</p>
+                  </button>
                 </div>
 
                 {formStatus !== 'Aktif' && (
@@ -1270,13 +1316,13 @@ export const SiswaView: React.FC = () => {
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                        {formStatus === 'Mutasi' ? 'Sekolah Tujuan / Alasan Pindah' : 'Alasan Keluar'}
+                        {formStatus === 'Mutasi' ? 'Sekolah Tujuan / Alasan Pindah' : formStatus === 'Lulus' ? 'Tahun / Keterangan Kelulusan' : 'Alasan Keluar'}
                       </label>
                       <input
                         type="text"
                         value={formStatusReason}
                         onChange={(e) => setFormStatusReason(e.target.value)}
-                        placeholder={formStatus === 'Mutasi' ? 'Contoh: SMAN 1 Jakarta' : 'Alasan pengunduran diri'}
+                        placeholder={formStatus === 'Mutasi' ? 'Contoh: SMAN 1 Jakarta' : formStatus === 'Lulus' ? 'Contoh: Lulus T.A. 2025/2026' : 'Alasan pengunduran diri'}
                         className="w-full bg-slate-900 border border-slate-800 text-white text-xs rounded-lg p-2 focus:outline-none focus:border-emerald-500"
                       />
                     </div>

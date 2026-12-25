@@ -90,7 +90,7 @@ export const TpModeAEmbeddedPanel: React.FC<TpModeAEmbeddedPanelProps> = ({
   const targetStudents = useMemo(() => {
     const clsSet = new Set(targetClasses.map(c => c.trim().toLowerCase()).filter(Boolean));
     return students
-      .filter(s => s.class && clsSet.has(s.class.trim().toLowerCase()) && s.status !== 'Mutasi' && s.status !== 'Keluar')
+      .filter(s => s.class && clsSet.has(s.class.trim().toLowerCase()) && s.status !== 'Mutasi' && s.status !== 'Keluar' && s.status !== 'Lulus')
       .filter(s => {
         if (!s.effectiveJoinDate || !cleanD) return true;
         return cleanDateFormat(s.effectiveJoinDate) <= cleanD;

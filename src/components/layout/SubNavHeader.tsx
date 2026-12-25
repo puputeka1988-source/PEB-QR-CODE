@@ -8,7 +8,8 @@ import {
   BarChart3, UserCheck, Monitor, UserPlus, FileSpreadsheet, Printer,
   Palette, Eye, Clock, Sliders, FileText, Percent, GraduationCap,
   CalendarDays, ShieldCheck, HardDrive, Sparkles, ChevronRight,
-  Briefcase, Scale, ArrowLeft, Megaphone, Send, Bell, CheckSquare, FileCheck, Smartphone
+  Briefcase, Scale, ArrowLeft, Megaphone, Send, Bell, CheckSquare, FileCheck, Smartphone,
+  Layers, GitBranch, FileBarChart2
 } from 'lucide-react';
 
 interface SubNavHeaderProps {
@@ -52,7 +53,10 @@ const ICON_MAP: Record<string, React.ElementType> = {
   Scale,
   CheckSquare,
   FileCheck,
-  Smartphone
+  Smartphone,
+  Layers,
+  GitBranch,
+  FileBarChart2
 };
 
 export const SubNavHeader: React.FC<SubNavHeaderProps> = ({

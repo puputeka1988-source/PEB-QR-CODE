@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, UserCheck, UserMinus, UserX, Calendar, FileText, CheckCircle2, AlertTriangle, ArrowRightLeft, RefreshCw } from 'lucide-react';
+import { X, UserCheck, UserMinus, UserX, GraduationCap, Calendar, FileText, CheckCircle2, AlertTriangle, ArrowRightLeft, RefreshCw } from 'lucide-react';
 import { Student, StudentStatus } from '../../../types';
 
 interface SiswaStatusModalProps {
@@ -89,9 +89,11 @@ export const SiswaStatusModal: React.FC<SiswaStatusModalProps> = ({
                 ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
                 : currentStatus === 'Mutasi'
                 ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                : currentStatus === 'Lulus'
+                ? 'bg-indigo-500/10 text-indigo-400 border-indigo-500/30'
                 : 'bg-rose-500/10 text-rose-400 border-rose-500/30'
             }`}>
-              {currentStatus === 'Aktif' ? 'Aktif' : currentStatus === 'Mutasi' ? 'Mutasi / Pindah' : 'Keluar / DO'}
+              {currentStatus === 'Aktif' ? 'Aktif' : currentStatus === 'Mutasi' ? 'Mutasi / Pindah' : currentStatus === 'Lulus' ? 'Lulus / Alumni' : 'Keluar / DO'}
             </span>
           </div>
         </div>
@@ -119,7 +121,7 @@ export const SiswaStatusModal: React.FC<SiswaStatusModalProps> = ({
           {/* Status Options Cards */}
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-2">Pilih Status Baru Siswa *</label>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               
               {/* Option 1: Aktif */}
               <button
@@ -180,6 +182,26 @@ export const SiswaStatusModal: React.FC<SiswaStatusModalProps> = ({
                   <div className="text-[10px] text-slate-400 mt-0.5 leading-tight">Berhenti / mengundurkan diri</div>
                 </div>
               </button>
+
+              {/* Option 4: Lulus / Alumni */}
+              <button
+                type="button"
+                onClick={() => setSelectedStatus('Lulus')}
+                className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+                  selectedStatus === 'Lulus'
+                    ? 'bg-indigo-950/40 border-indigo-500 text-indigo-400 shadow-md shadow-indigo-950/30 ring-1 ring-indigo-500/50'
+                    : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-300'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1.5">
+                  <GraduationCap className="w-4 h-4" />
+                  {selectedStatus === 'Lulus' && <CheckCircle2 className="w-4 h-4 text-indigo-400" />}
+                </div>
+                <div>
+                  <div className="font-bold text-xs text-white">Lulus / Alumni</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5 leading-tight">Tamat & arsip alumni</div>
+                </div>
+              </button>
             </div>
           </div>
 
@@ -189,7 +211,7 @@ export const SiswaStatusModal: React.FC<SiswaStatusModalProps> = ({
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1 flex items-center gap-1.5">
                   <Calendar className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Tanggal Efektif {selectedStatus === 'Mutasi' ? 'Mutasi / Pindah' : 'Keluar'} *</span>
+                  <span>Tanggal Efektif {selectedStatus === 'Mutasi' ? 'Mutasi / Pindah' : selectedStatus === 'Lulus' ? 'Kelulusan' : 'Keluar'} *</span>
                 </label>
                 <input
                   type="date"
@@ -203,13 +225,13 @@ export const SiswaStatusModal: React.FC<SiswaStatusModalProps> = ({
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1 flex items-center gap-1.5">
                   <FileText className="w-3.5 h-3.5 text-amber-400" />
-                  <span>{selectedStatus === 'Mutasi' ? 'Sekolah Tujuan / Alasan Pindah' : 'Alasan Pengunduran Diri'}</span>
+                  <span>{selectedStatus === 'Mutasi' ? 'Sekolah Tujuan / Alasan Pindah' : selectedStatus === 'Lulus' ? 'Tahun / Keterangan Kelulusan' : 'Alasan Pengunduran Diri'}</span>
                 </label>
                 <input
                   type="text"
                   value={statusReason}
                   onChange={(e) => setStatusReason(e.target.value)}
-                  placeholder={selectedStatus === 'Mutasi' ? 'Contoh: Pindah ke SMA Negeri 1 Malang (Ikut Orang Tua)' : 'Contoh: Mengundurkan diri karena bekerja'}
+                  placeholder={selectedStatus === 'Mutasi' ? 'Contoh: Pindah ke SMA Negeri 1 Malang (Ikut Orang Tua)' : selectedStatus === 'Lulus' ? 'Contoh: Lulus T.A. 2025/2026' : 'Contoh: Mengundurkan diri karena bekerja'}
                   className="w-full bg-slate-900 border border-slate-800 text-white text-xs rounded-xl p-2.5 focus:outline-none focus:border-amber-500"
                 />
               </div>

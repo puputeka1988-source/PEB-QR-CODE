@@ -1,5 +1,5 @@
 import React from 'react';
-import { Edit3, X, KeyRound, RefreshCw, UserCheck, UserMinus, UserX, CalendarDays } from 'lucide-react';
+import { Edit3, X, KeyRound, RefreshCw, UserCheck, UserMinus, UserX, GraduationCap, CalendarDays } from 'lucide-react';
 import { Student, StudentStatus } from '../../../types';
 
 interface SiswaModalFormProps {
@@ -137,7 +137,7 @@ export const SiswaModalForm: React.FC<SiswaModalFormProps> = ({
           {setFormStatus && (
             <div className="bg-slate-950/70 p-3 rounded-2xl border border-slate-800 space-y-2.5">
               <label className="block text-xs font-semibold text-slate-300">Status Keberadaan Siswa *</label>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setFormStatus('Aktif')}
@@ -175,6 +175,19 @@ export const SiswaModalForm: React.FC<SiswaModalFormProps> = ({
                 >
                   <UserX className="w-3.5 h-3.5 shrink-0" />
                   <span>Keluar</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setFormStatus('Lulus')}
+                  className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                    formStatus === 'Lulus'
+                      ? 'bg-indigo-500/20 text-indigo-400 border-indigo-500/40 shadow-sm'
+                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                  }`}
+                >
+                  <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+                  <span>Lulus</span>
                 </button>
               </div>
 

@@ -579,7 +579,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({ student,
                 <td class="label-col">Status Siswa</td>
                 <td>:</td>
                 <td class="val-col" colspan="4">
-                  <span style="font-weight: 800; ${student.status === 'Mutasi' ? 'color: #d97706;' : student.status === 'Keluar' ? 'color: #dc2626;' : 'color: #059669;'}">
+                  <span style="font-weight: 800; ${student.status === 'Mutasi' ? 'color: #d97706;' : student.status === 'Keluar' ? 'color: #dc2626;' : student.status === 'Lulus' ? 'color: #4f46e5;' : 'color: #059669;'}">
                     ${(student.status || 'Aktif').toUpperCase()}
                   </span>
                   ${student.status && student.status !== 'Aktif' && student.statusDate ? ` &bull; Tmt: ${student.statusDate}` : ''}
@@ -746,6 +746,10 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({ student,
                   <span className="text-[10px] font-bold text-rose-400 bg-rose-500/15 px-2 py-0.5 rounded-full border border-rose-500/30">
                     KELUAR
                   </span>
+                ) : student.status === 'Lulus' ? (
+                  <span className="text-[10px] font-bold text-indigo-400 bg-indigo-500/15 px-2 py-0.5 rounded-full border border-indigo-500/30">
+                    LULUS / ALUMNI
+                  </span>
                 ) : (
                   <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 px-2 py-0.5 rounded-full border border-emerald-500/30">
                     AKTIF
@@ -840,10 +844,12 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({ student,
                 <div className={`p-4 rounded-2xl border flex items-start gap-3.5 shadow-md ${
                   student.status === 'Mutasi'
                     ? 'bg-amber-950/30 border-amber-500/40 text-amber-300'
+                    : student.status === 'Lulus'
+                    ? 'bg-indigo-950/30 border-indigo-500/40 text-indigo-300'
                     : 'bg-rose-950/30 border-rose-500/40 text-rose-300'
                 }`}>
                   <AlertTriangle className={`w-5 h-5 shrink-0 mt-0.5 ${
-                    student.status === 'Mutasi' ? 'text-amber-400' : 'text-rose-400'
+                    student.status === 'Mutasi' ? 'text-amber-400' : student.status === 'Lulus' ? 'text-indigo-400' : 'text-rose-400'
                   }`} />
                   <div className="text-xs space-y-1">
                     <p className="font-bold text-white text-sm">
@@ -854,7 +860,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({ student,
                     </p>
                     {student.statusReason && (
                       <p className="text-xs text-slate-300">
-                        {student.status === 'Mutasi' ? 'Sekolah Tujuan / Alasan Pindah:' : 'Alasan Keluar:'}{' '}
+                        {student.status === 'Mutasi' ? 'Sekolah Tujuan / Alasan Pindah:' : student.status === 'Lulus' ? 'Keterangan Kelulusan:' : 'Alasan Keluar:'}{' '}
                         <span className="font-semibold text-white">{student.statusReason}</span>
                       </p>
                     )}
@@ -914,6 +920,9 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({ student,
                       <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
                         <span className="text-[10px] text-slate-400 block font-medium">KELAS / ROMBEL</span>
                         <span className="font-bold text-emerald-300">{student.class}</span>
+                        {student.promotionBadge && (
+                          <span className="block text-[10px] text-emerald-400/80 font-semibold mt-0.5">{student.promotionBadge}</span>
+                        )}
                       </div>
 
                       <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
@@ -923,6 +932,8 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({ student,
                             ? 'text-amber-400'
                             : student.status === 'Keluar'
                             ? 'text-rose-400'
+                            : student.status === 'Lulus'
+                            ? 'text-indigo-400'
                             : 'text-emerald-400'
                         }`}>
                           {student.status || 'Aktif'}
